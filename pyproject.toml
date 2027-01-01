@@ -9,6 +9,7 @@ description = "AI-powered support operations for digital marketplaces"
 requires-python = ">=3.10"
 dependencies = [
     "anthropic>=2.0,<3.0",
+    "confluent-kafka>=2.6,<3",  # order events in, the DLQ out (DESIGN §3.7)
     "fastapi>=0.115,<1.0",
     "httpx>=0.27,<1.0",
     "opentelemetry-api>=1.30,<2",
@@ -18,6 +19,7 @@ dependencies = [
     "psycopg[binary]>=3.2,<4",
     "psycopg-pool>=3.2,<4",
     "pydantic>=2.0,<3.0",
+    "pyyaml>=6,<7",  # the reason modules are YAML
     "uvicorn>=0.30,<1.0",
 ]
 
@@ -25,7 +27,6 @@ dependencies = [
 dev = [
     "pytest>=8,<10",
     "mcp>=2.3,<3",
-    "pyyaml>=6,<7",  # reads the alert rules in tests
 ]
 # Tools of external services over the Model Context Protocol, and the help center MCP server.
 mcp = [
@@ -41,6 +42,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "resolvelane.store" = ["migrations/*.sql"]
+"resolvelane.orchestrator" = ["reasons/*.yaml", "policy/*.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

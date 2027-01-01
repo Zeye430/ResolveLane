@@ -1,0 +1,16 @@
+# DESIGN §2.2: honoured at once, with the priority from the case's other reasons (Appendix A5).
+reason: human_request
+priority: GENERAL
+tools_by_state:
+  intake: []
+  queued: []
+workflow:
+  initial: intake
+  terminal: [closed]
+  on_entry: {intake: opened}
+  transitions:
+    - {from: intake, on: opened, to: queued, effect: hand_off}
+    - {from: queued, on: staff_closed, to: closed}
+replies:
+  queued: "A person will take over; you don't need to repeat anything."
+  closed: "This request is closed."

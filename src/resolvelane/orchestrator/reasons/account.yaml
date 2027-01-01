@@ -1,0 +1,25 @@
+# DESIGN §2.2 and Appendix A12: FAQ answers only. The AI never changes email, phone or payment
+# method; a change goes to people (GENERAL). An unauthenticated recovery case reveals nothing.
+reason: account
+priority: GENERAL
+tools_by_state:
+  intake: []
+  faq_answered: [search_help_center, request_human]
+  queued: [search_help_center]
+workflow:
+  initial: intake
+  terminal: [closed]
+  on_entry: {intake: opened}
+  transitions:
+    - {from: intake, on: opened, guard: unauthenticated_contact, to: queued, effect: hand_off_identity}
+    - {from: intake, on: opened, to: faq_answered}
+    - {from: faq_answered, on: account_change_requested, to: queued, effect: hand_off}
+    - {from: faq_answered, on: customer_done, to: closed}
+    - {from: faq_answered, on: idle_timeout, to: closed}
+    - {from: queued, on: staff_closed, to: closed}
+  timers:
+    faq_answered: {after: 24h, event: idle_timeout}
+replies:
+  faq_answered: "Here is how that works for your account."
+  queued: "A member of our account team will help you with this; for your security, they handle account changes."
+  closed: "This request is closed."

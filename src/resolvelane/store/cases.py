@@ -181,6 +181,13 @@ class CaseStore:
         """True while this thread has a transaction of this store open."""
         return self._unit.get() is not None
 
+    def require_case_lock(self, case_id: str) -> None:
+        """Refuse to go on unless this thread's open write() unit holds the case's lock: every write to
+        a case's rows, in any store module, happens inside write(case_key(case_id))."""
+        unit = self._unit.get()
+        if unit is None or not unit.writes or case_key(case_id) not in unit.locked:
+            raise RuntimeError(f"writing case {case_id} needs write(case_key({case_id!r})) open in this thread")
+
     def lock(self, *keys: LockKey) -> None:
         """Take more locks in the open write unit of work (later in the lock order only)."""
         unit = self._unit.get()

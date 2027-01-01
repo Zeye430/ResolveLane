@@ -1,0 +1,50 @@
+# DESIGN §2.3: the reference module. The model sees only the tools of the current state.
+reason: missing_items
+priority: MONEY
+form: missing_items_form
+window_hours: 48
+tools_by_state:
+  identify_order:    [get_recent_orders, select_order, get_order_status, search_help_center, request_human]
+  collect_items:     [get_order_items, open_claim_form, search_help_center, request_human]
+  evidence_check:    []                       # internal; no turn waits here
+  awaiting_approval: [get_case_status, search_help_center, request_human]
+  remedy_pending:    [get_case_status, search_help_center, request_human]
+  remedy_issued:     [get_case_status, search_help_center, request_human]
+  explained:         [get_case_status, search_help_center, request_human]
+ladder: [apology, credit, partial_refund, full_refund, redelivery]
+max_rung_without_agent: partial_refund
+auto: {evidence: packing_exception, form: missing_items_form, limits: policy/auto_limits.yaml, window_hours: 48}
+workflow:
+  initial: identify_order
+  terminal: [closed]
+  on_entry: {evidence_check: evaluated}
+  transitions:
+    - {from: identify_order, on: order_identified, to: collect_items}
+    - {from: collect_items, on: form_submitted, to: evidence_check}
+    - {from: evidence_check, on: evaluated, guard: auto_rules_pass, to: remedy_pending, effect: issue_auto_remedy}
+    - {from: evidence_check, on: evaluated, to: awaiting_approval, effect: queue_for_approval}
+    - {from: awaiting_approval, on: approved, to: remedy_pending, effect: issue_remedy}
+    - {from: awaiting_approval, on: rejected, to: explained}
+    - {from: remedy_pending, on: effect_confirmed, to: remedy_issued}
+    - {from: remedy_pending, on: effect_refused, to: awaiting_approval}
+    - {from: identify_order, on: idle_timeout, to: closed}
+    - {from: collect_items, on: form_timeout, to: closed, effect: close_unresolved}
+    - {from: [remedy_issued, explained], on: customer_done, to: closed}
+    - {from: [remedy_issued, explained], on: idle_timeout, to: closed}
+  timers:
+    identify_order: {after: 24h, event: idle_timeout}
+    collect_items: {after: 24h, event: form_timeout}
+    remedy_pending: {after: 30m, action: page_payments_once}   # the case cannot close meanwhile
+    awaiting_approval: {after: 30m, action: page_lead_once}
+    remedy_issued: {after: 24h, event: idle_timeout}
+    explained: {after: 24h, event: idle_timeout}
+must_not_say: [suggest the item may still arrive, question whether the customer checked the bag]
+must_cite_when: {refund_timing: help/refund-timing}
+replies:
+  identify_order: "I'm sorry something was missing. Which order is this about?"
+  collect_items: "I'm sorry about that. Please pick the missing items in the form below, so we can put it right."
+  awaiting_approval: "Thanks. A support agent will review your claim; you'll see their answer here."
+  remedy_pending: "Thanks. Your credit is being processed; I'll confirm here when it's done."
+  remedy_issued: "Your credit has been added to your account."
+  explained: "A support agent reviewed your claim and left an explanation on the case."
+  closed: "This request is closed."

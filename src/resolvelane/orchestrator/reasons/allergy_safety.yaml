@@ -1,0 +1,17 @@
+# DESIGN §2.2: SAFETY priority, immediate handoff, health-first text as a fixed template. The AI
+# offers no remedy; a person closes the case.
+reason: allergy_safety
+priority: SAFETY
+tools_by_state:
+  intake: []
+  queued: []
+workflow:
+  initial: intake
+  terminal: [closed]
+  on_entry: {intake: opened}
+  transitions:
+    - {from: intake, on: opened, to: queued, effect: hand_off_safety}
+    - {from: queued, on: staff_closed, to: closed}
+replies:
+  queued: "If you are having a severe reaction or trouble breathing, call your local emergency number now. A member of our safety team is taking over this conversation."
+  closed: "This case is closed."

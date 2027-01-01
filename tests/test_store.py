@@ -246,7 +246,10 @@ def test_write_also_locks_the_case_row(scratch_database):
 
 
 CASE_TABLES = ("cases", "case_messages", "case_transitions", "case_summaries", "receipts", "refunds",
-               "refund_versions", "payments")
+               "refund_versions", "payments",
+               # P1: a case's workflows and what its inputs left behind
+               "case_workflows", "workflow_events", "workflow_transitions", "workflow_ignored_events",
+               "input_signals", "claim_forms")
 WRITE_SQL = re.compile(r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(\w+)", re.IGNORECASE)
 
 
@@ -257,10 +260,13 @@ def _writes_case_tables(function: ast.AST) -> bool:
 
 
 def _holds_write(function: ast.AST) -> bool:
-    """A ``with self.write(...)`` statement in the function."""
+    """A ``with self.write(...)`` statement in the function, or (in the store modules built on
+    CaseStore) a call of ``require_case_lock``, which refuses to run outside write(case_key)."""
     return any(isinstance(node, ast.With) and any(
         isinstance(item.context_expr, ast.Call) and isinstance(item.context_expr.func, ast.Attribute)
-        and item.context_expr.func.attr == "write" for item in node.items) for node in ast.walk(function))
+        and item.context_expr.func.attr == "write" for item in node.items) for node in ast.walk(function)) or any(
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "require_case_lock"
+        for node in ast.walk(function))
 
 
 def test_case_writers_use_unit_of_work(scratch_database, monkeypatch):
@@ -271,12 +277,15 @@ def test_case_writers_use_unit_of_work(scratch_database, monkeypatch):
     outside = [str(path.relative_to(SRC)) for path in SRC.rglob("*.py")
                if path.parent.name != "store" and _writes_case_tables(ast.parse(path.read_text(encoding="utf-8")))]
     assert outside == []
-    tree = ast.parse((SRC / "store" / "cases.py").read_text(encoding="utf-8"))
-    functions = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
-    callers = {name: [caller for caller, body in functions.items() if caller != name and any(
-        isinstance(node, ast.Attribute) and node.attr == name for node in ast.walk(body))] for name in functions}
-    unguarded = [name for name, body in functions.items() if _writes_case_tables(body) and not _holds_write(body)
-                 and not (callers[name] and all(_holds_write(functions[caller]) for caller in callers[name]))]
+    unguarded = []
+    for path in sorted((SRC / "store").glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        functions = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
+        callers = {name: [caller for caller, body in functions.items() if caller != name and any(
+            isinstance(node, ast.Attribute) and node.attr == name for node in ast.walk(body))] for name in functions}
+        unguarded += [f"{path.name}:{name}" for name, body in functions.items()
+                      if _writes_case_tables(body) and not _holds_write(body)
+                      and not (callers[name] and all(_holds_write(functions[caller]) for caller in callers[name]))]
     assert unguarded == []
 
     # 2. At run time: through a chat turn, a support reply, a refund approved and paid, and a

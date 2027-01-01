@@ -51,6 +51,17 @@ REFUNDS_APPROVED_MINOR = Counter("resolvelane_refunds_approved_minor", "Approved
 PAYMENT_ATTEMPTS = Counter("resolvelane_payment_attempts",
                            "Payment attempts by outcome: succeeded, declined, no_answer, or checked (an unconfirmed "
                            "payment looked up without an answer)", ["outcome"], registry=REGISTRY)
+WORKFLOW_EVENTS = Counter("resolvelane_workflow_events",
+                          "Events offered to workflows, by reason and outcome (opened, moved, duplicate, ignored, "
+                          "refused, stale_timer)", ["reason", "outcome"], registry=REGISTRY)
+TOOLS_REFUSED = Counter("resolvelane_workflow_tools_refused",
+                        "Model tool calls refused because the workflow's state does not offer the tool",
+                        ["reason", "tool"], registry=REGISTRY)
+ORDER_EVENTS = Counter("resolvelane_order_events",
+                       "Order events read by the consumer, by outcome (projected, stale, dead_lettered, gap_fetched, "
+                       "paused)", ["outcome"], registry=REGISTRY)
+JOBS = Counter("resolvelane_jobs", "Jobs run by the worker, by kind and outcome", ["kind", "outcome"],
+               registry=REGISTRY)
 LLM_CALLS = Counter("resolvelane_llm_calls", "Language model calls answered, by purpose and model",
                     ["purpose", "model"], registry=REGISTRY)
 LLM_TOKENS = Counter("resolvelane_llm_tokens",

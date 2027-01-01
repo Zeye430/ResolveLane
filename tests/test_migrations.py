@@ -18,7 +18,7 @@ from psycopg import sql
 from resolvelane.settings import Settings
 from resolvelane.store import Database
 from resolvelane.store.migrate import (MIGRATIONS_DIR, SchemaMismatch, _advisory_key, applied_version,
-                                       check_schema, migrate, migrations)
+                                       check_schema, migrate, migrations, supported_version)
 
 ROOT = Path(__file__).resolve().parent.parent
 SNAPSHOT = Path(__file__).resolve().parent / "schema" / "baseline.schema.txt"
@@ -119,7 +119,7 @@ def test_fresh_install(empty_database, tmp_path):
         server.terminate()
         output, _ = server.communicate(timeout=20)
     lines = [json.loads(line) for line in output.splitlines() if line.startswith("{")]
-    assert any(line["msg"].startswith("case_store schema_version=1") for line in lines)
+    assert any(line["msg"].startswith(f"case_store schema_version={supported_version()}") for line in lines)
 
 
 def smoke(base: str) -> None:
@@ -158,11 +158,17 @@ def smoke(base: str) -> None:
 
 # --- test_migration_lock_timeout -------------------------------------------------------------
 
+# The release after this one: every real migration, then one more.
+CURRENT = supported_version()
+NEXT, AFTER_NEXT = CURRENT + 1, CURRENT + 2
+
+
 def probe_migrations(tmp_path: Path) -> Path:
     directory = tmp_path / "migrations"
     directory.mkdir()
-    shutil.copy(MIGRATIONS_DIR / "0001_baseline.sql", directory)
-    (directory / "0002_lock_probe.sql").write_text("ALTER TABLE cases ADD COLUMN lock_probe integer;\n")
+    for migration in migrations():
+        shutil.copy(migration.path, directory)
+    (directory / f"{NEXT:04d}_lock_probe.sql").write_text("ALTER TABLE cases ADD COLUMN lock_probe integer;\n")
     return directory
 
 
@@ -188,7 +194,7 @@ def test_migration_lock_timeout(scratch_database, tmp_path):
     assert 29.5 <= elapsed < 40, elapsed
 
     with scratch_database.connect() as observer:
-        assert applied_version(observer) == 1
+        assert applied_version(observer) == CURRENT
         left = observer.execute("SELECT count(*) AS n FROM pg_locks WHERE locktype = 'advisory' AND objid = %s",
                                 (_advisory_key(scratch_database) & 0xFFFFFFFF,)).fetchone()["n"]
         waiting = observer.execute("SELECT count(*) AS n FROM pg_locks WHERE NOT granted").fetchone()["n"]
@@ -198,7 +204,7 @@ def test_migration_lock_timeout(scratch_database, tmp_path):
     blocker.execute("COMMIT")
     blocker.close()
 
-    assert migrate(scratch_database, directory=directory) == [2]  # once the transaction ends, it applies
+    assert migrate(scratch_database, directory=directory) == [NEXT]  # once the transaction ends, it applies
     assert column_exists(scratch_database)
 
 
@@ -223,19 +229,19 @@ def test_migration_files_are_numbered_without_gaps(tmp_path):
 # --- a rolled-back image ------------------------------------------------------------------------
 
 def test_rolled_back_image_migrates_nothing_on_a_schema_one_ahead(scratch_database, tmp_path):
-    """The next release applied 0002 and was rolled back: this image's migrate step succeeds without
-    touching the schema, so the API and worker start on it (check_schema accepts k + 1)."""
-    assert migrate(scratch_database, directory=probe_migrations(tmp_path)) == [2]
+    """The next release applied its migration and was rolled back: this image's migrate step succeeds
+    without touching the schema, so the API and worker start on it (check_schema accepts k + 1)."""
+    assert migrate(scratch_database, directory=probe_migrations(tmp_path)) == [NEXT]
 
     assert migrate(scratch_database) == []
-    assert check_schema(scratch_database) == 2
+    assert check_schema(scratch_database) == NEXT
     assert column_exists(scratch_database)
 
 
 def test_schema_two_ahead_is_refused_by_migrate(scratch_database, tmp_path):
     directory = probe_migrations(tmp_path)
-    (directory / "0003_more.sql").write_text("ALTER TABLE cases ADD COLUMN more integer;\n")
-    assert migrate(scratch_database, directory=directory) == [2, 3]
+    (directory / f"{AFTER_NEXT:04d}_more.sql").write_text("ALTER TABLE cases ADD COLUMN more integer;\n")
+    assert migrate(scratch_database, directory=directory) == [NEXT, AFTER_NEXT]
 
-    with pytest.raises(SchemaMismatch, match="schema version 3"):
+    with pytest.raises(SchemaMismatch, match=f"schema version {AFTER_NEXT}"):
         migrate(scratch_database)
