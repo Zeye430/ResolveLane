@@ -429,3 +429,24 @@ def test_a_late_form_without_items_and_a_damage_photo_over_http(store, monkeypat
     api("POST", f"{base}/form", json={"form_id": str(form_id), "items": [{"item_id": "burger", "quantity": 1}],
                                       "photo_key": "uploads/case/photo-1.jpg"})
     assert api.desk.orchestrator.workflows.form(form_id).photo_key == "uploads/case/photo-1.jpg"
+
+
+# --- review finding 6: the customer answers "which order?" in the chat ----------------------------
+
+def test_naming_the_order_in_a_later_message_identifies_it(store):
+    fixture_order(store)
+    project(store, snapshot("demo-order-2206"))
+    chat = Chat(store, agent=ScriptedAgent())
+    turn = chat.send("my burger wasn't in the bag")
+    assert chat.workflows(turn.case_id)["missing_items"].state == "identify_order"
+    chat.send("demo-order-2204", turn.case_id)
+    workflow = chat.workflows(turn.case_id)["missing_items"]
+    assert (workflow.state, workflow.order_id) == ("collect_items", "demo-order-2204")
+
+
+def test_naming_the_order_in_the_first_message_identifies_it(store):
+    fixture_order(store)
+    project(store, snapshot("demo-order-2206"))
+    chat = Chat(store, agent=ScriptedAgent())
+    turn = chat.send("my burger wasn't in the bag, order demo-order-2204")
+    assert chat.workflows(turn.case_id)["missing_items"].state == "collect_items"

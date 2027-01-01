@@ -366,7 +366,8 @@ def _handle_message(cases: CaseStore, orders: OrderSource, recognizer: IssueReco
         draft, fallback = _draft(reply_agent, cases, plan, customer_id, message, history, summary, earlier,
                                  refunds, state, cases.clock())
         turn_plan = _plan_workflows(workflows, customer_id, case_id, message, reason, recognition, history,
-                                    order_id or state.order_id, idempotency_key and f"{idempotency_key}:{fingerprint}")
+                                    order_id or state.order_id or recognition.order_id,
+                                    idempotency_key and f"{idempotency_key}:{fingerprint}")
     seconds = time.perf_counter() - started
     metrics.RECOGNITIONS.labels(recognition.source).inc()
 

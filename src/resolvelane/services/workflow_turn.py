@@ -163,7 +163,19 @@ class WorkflowDesk:
         for reason in classification.reasons:
             workflow = self._current(case_id, reason)
             planned.append(self._run_agent(customer_id, message, workflow, order_hint, turn_id))
+        # The case's other live workflows waiting on the customer also see the message: a reply
+        # such as "demo-order-2204" answers the question their state asked.
+        raised = set(classification.reasons)
+        for workflow in self._waiting(case_id):
+            if workflow.reason not in raised:
+                planned.append(self._run_agent(customer_id, message, workflow, order_hint, turn_id))
         return TurnPlan(turn_id, classification, tuple(planned), agent_ran=True)
+
+    def _waiting(self, case_id: str | None) -> list[Workflow]:
+        if case_id is None:
+            return []
+        return [workflow for workflow in self.orchestrator.workflows.workflows(case_id, live_only=True)
+                if self.orchestrator.machine(workflow.reason).tools(workflow.state)]
 
     def _current(self, case_id: str | None, reason: str) -> Workflow:
         latest = self.orchestrator.workflows.latest_instance(case_id, reason) if case_id else None
@@ -215,6 +227,8 @@ class WorkflowDesk:
             opened[reason] = workflow
         applied, human = [], False
         for item in plan.workflows:
+            if item.reason not in opened:     # a live workflow the message did not raise again
+                opened[item.reason] = self.orchestrator.workflows.workflow(item.start.key)
             key = opened[item.reason].key
             if item.start.instance not in (0, key.instance):
                 continue                   # the planned instance closed meanwhile; its events are stale
