@@ -2,7 +2,7 @@
 
 Support agents see every case, including internal details customers do not see: review
 notes, the conversation summary, who wrote each message and every status change. Their
-actions take effect under the case lock and are recorded as status transitions with the
+actions take effect in a unit of work holding the case's lock and are recorded as status transitions with the
 agent's identity.
 
 Replies and resolutions accept an idempotency key, like customer messages, so an agent's
@@ -14,7 +14,8 @@ refused unless that version is still the current one, so no one approves an amou
 have not seen. Approval prices the version again against the order's other approved
 refunds, tells the customer, and writes the refund's payment in the same transaction; the
 payment is sent to the provider afterwards (resolvelane.payments). A case with an undecided
-refund cannot be resolved.
+refund cannot be resolved. No agent approves a version they wrote themselves: a proposal by
+one agent is approved by another (separation of duties); assistant drafts need one agent.
 """
 
 import base64
@@ -23,9 +24,11 @@ import hashlib
 import json
 import logging
 from dataclasses import dataclass
+from datetime import datetime
 
 from resolvelane import metrics
-from resolvelane.case_store import CaseStore, QueueEntry, Receipt
+from resolvelane.store import CaseStore, QueueEntry, Receipt
+from resolvelane.store.cases import case_key, order_key, receipt_key
 from resolvelane.domain.case import Case, CaseMessage, CaseStatus, CaseSummary, MessageRole
 from resolvelane.domain.refund import Refund, RefundStatus
 from resolvelane.payments import new_payment
@@ -60,6 +63,10 @@ class RefundNotFound(Exception):
 
 class RefundConflict(Exception):
     """The refund's current state does not allow the action; the message says why."""
+
+
+class SelfApproval(Exception):
+    """The agent wrote the version they tried to approve; another agent must approve it."""
 
 
 @dataclass(frozen=True)
@@ -115,14 +122,16 @@ def _cursor(entry: QueueEntry) -> str:
     return base64.urlsafe_b64encode(json.dumps([entry.position, entry.case_id]).encode()).decode()
 
 
-def _parse_cursor(cursor: str) -> tuple[str, str]:
+def _parse_cursor(cursor: str) -> tuple[datetime, str]:
     try:
         position, case_id = json.loads(base64.urlsafe_b64decode(cursor.encode()))
+        since = datetime.fromisoformat(position)
     except (ValueError, TypeError, binascii.Error):
         raise InvalidCursor from None
-    if not isinstance(position, str) or not isinstance(case_id, str):
+    # Positions are written in UTC; case IDs are Postgres text, which cannot hold U+0000.
+    if since.tzinfo is None or not isinstance(case_id, str) or "\x00" in case_id:
         raise InvalidCursor
-    return position, case_id
+    return since, case_id
 
 
 def queue(cases: CaseStore, status: CaseStatus, limit: int = 20, cursor: str | None = None) -> QueuePage:
@@ -135,7 +144,7 @@ def queue(cases: CaseStore, status: CaseStatus, limit: int = 20, cursor: str | N
 
 
 def read_case(cases: CaseStore, case_id: str) -> tuple[Case, CaseSummary | None]:
-    with cases.lock:
+    with cases.read():
         case = cases.get(case_id)
         if case is None:
             raise CaseNotFound
@@ -147,7 +156,7 @@ def _act(cases: CaseStore, agent_id: str, case_id: str, operation: str, payload:
     """Apply ``change(case, now)``, which returns the result, and commit it with the request's receipt."""
     fingerprint = hashlib.sha256(json.dumps({"operation": operation, "case_id": case_id, **payload},
                                             sort_keys=True).encode()).hexdigest()
-    with cases.lock:
+    with cases.write(*([receipt_key(agent_id, key)] if key is not None else []), case_key(case_id)):
         if key is not None and (receipt := cases.receipt(agent_id, key)) is not None:
             if receipt.fingerprint != fingerprint:
                 raise IdempotencyKeyReused
@@ -275,6 +284,10 @@ def approve_refund(cases: CaseStore, orders: OrderSource, agent_id: str, refund_
     def change(case: Case, refund: Refund, now) -> None:
         _check_current(refund, version)
         approved = refund.current
+        if approved.author_role == "support_agent" and approved.author_id == agent_id:
+            raise SelfApproval
+        # Refunds of one order are approved one at a time, in every process, so the caps hold.
+        cases.lock(order_key(refund.order_id))
         # Another refund of the order may have been approved since this version was written.
         again = RefundProposal(tuple((line.item_id, line.quantity) for line in approved.lines),
                                approved.delivery_fee_minor > 0, approved.reason)

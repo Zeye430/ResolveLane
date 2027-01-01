@@ -1,14 +1,16 @@
 import asyncio
-import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
 
 import httpx
+import psycopg
 import pytest
 
 from resolvelane.access import TokenRegistry
 from resolvelane.api import create_app
-from resolvelane.case_store import MIGRATIONS, CaseStore, Receipt, load_case_store
+from resolvelane.settings import Settings
+from resolvelane.store import CaseStore, Database, Receipt, SchemaMismatch, load_case_store
+from resolvelane.store.migrate import migrate, supported_version
 from resolvelane.domain.case import CaseMessage, CaseStatus, Issue, MessageRole
 from resolvelane.domain.knowledge import Citation
 from resolvelane.recognition import KeywordRecognizer, Recognition
@@ -33,9 +35,8 @@ class Clock:
 
 # --- storage ---------------------------------------------------------------------
 
-def test_case_survives_reopening_the_database(tmp_path):
-    path = str(tmp_path / "cases.sqlite3")
-    store = CaseStore(path, clock=lambda: NOW)
+def test_case_survives_reopening_the_database(scratch_database, reopen):
+    store = CaseStore(scratch_database, clock=lambda: NOW)
     case = store.new_case(CUSTOMER)
     case.order_id = "demo-order-1001"
     case.status = CaseStatus.NEEDS_REVIEW
@@ -47,7 +48,7 @@ def test_case_survives_reopening_the_database(tmp_path):
     store.commit(case)
     store.close()
 
-    reopened = CaseStore(path).get(case.case_id)
+    reopened = CaseStore(reopen(scratch_database)).get(case.case_id)
     assert reopened == case
 
 
@@ -77,30 +78,45 @@ def test_failed_commit_stores_neither_the_case_nor_the_receipt():
     first = store.new_case(CUSTOMER)
     store.commit(first, Receipt(CUSTOMER, "key-1", "fingerprint", "{}", NOW))
     second = store.new_case(CUSTOMER)
-    with pytest.raises(sqlite3.IntegrityError):
+    with pytest.raises(psycopg.IntegrityError):
         store.commit(second, Receipt(CUSTOMER, "key-1", "other", "{}", NOW))
     assert store.get(second.case_id) is None
     assert store.receipt(CUSTOMER, "key-1").fingerprint == "fingerprint"
 
 
-def test_reopening_does_not_migrate_again(tmp_path):
-    path = str(tmp_path / "cases.sqlite3")
-    CaseStore(path).close()
-    assert CaseStore(path).schema_version == len(MIGRATIONS) == 6
+def test_migrating_again_applies_nothing(scratch_database):
+    assert migrate(scratch_database) == []
+    assert CaseStore(scratch_database).schema_version == supported_version() == 1
 
 
-def test_database_from_a_newer_version_is_refused(tmp_path):
-    path = tmp_path / "cases.sqlite3"
-    with sqlite3.connect(path) as db:
-        db.execute("PRAGMA user_version = 99")
-    with pytest.raises(RuntimeError, match="schema version 99"):
-        CaseStore(str(path))
+def test_database_from_a_newer_version_is_refused(scratch_database):
+    with scratch_database.connection() as db:
+        db.execute("INSERT INTO schema_migrations (version, name) VALUES (99, 'from_the_future')")
+    with pytest.raises(SchemaMismatch, match="schema version 99"):
+        CaseStore(scratch_database)
 
 
-def test_database_location_comes_from_settings(tmp_path):
-    path = tmp_path / "nested" / "cases.sqlite3"
-    store = load_case_store({"RESOLVELANE_DATABASE": str(path)})
-    assert store.path == str(path) and path.exists()
+def test_database_without_a_schema_is_refused(database_url):
+    # Migrations run before the API starts (the migrate service), never at start-up.
+    scratch = Database.scratch(database_url)
+    with scratch.connection() as db:
+        db.execute("DROP TABLE schema_migrations")
+    with pytest.raises(SchemaMismatch, match="python -m resolvelane.store migrate"):
+        CaseStore(scratch)
+    scratch.close()
+
+
+def test_database_location_comes_from_settings(database_url):
+    store = load_case_store(Settings.from_env({"RESOLVELANE_DATABASE_URL": database_url,
+                                               "RESOLVELANE_DATABASE_SCRATCH": "true"}))
+    assert store.database.url == database_url and store.database.schema.startswith("scratch_")
+    store.close()
+    assert store.database.closed
+
+
+def test_only_postgres_urls_are_accepted():
+    with pytest.raises(ValueError, match="postgresql://"):
+        Settings.from_env({"RESOLVELANE_DATABASE_URL": "sqlite:///data/resolvelane.sqlite3"})
 
 
 # --- idempotent messages -------------------------------------------------------------
@@ -212,11 +228,10 @@ def post(app, body, key=None, customer=101):
     return asyncio.run(go())
 
 
-def test_retry_after_a_restart_is_replayed_over_http(tmp_path):
-    path = str(tmp_path / "cases.sqlite3")
+def test_retry_after_a_restart_is_replayed_over_http(scratch_database, reopen):
     body = {"message": "One of my wraps is missing.", "order_id": "demo-order-1001"}
-    first = post(create_app(TokenRegistry(TOKENS), case_store=CaseStore(path)), body, key="5b2f-retry")
-    restarted = create_app(TokenRegistry(TOKENS), case_store=CaseStore(path))
+    first = post(create_app(TokenRegistry(TOKENS), case_store=CaseStore(scratch_database)), body, key="5b2f-retry")
+    restarted = create_app(TokenRegistry(TOKENS), case_store=CaseStore(reopen(scratch_database)))
     retry = post(restarted, body, key="5b2f-retry")
     assert first.status_code == retry.status_code == 200
     assert retry.json() == first.json()

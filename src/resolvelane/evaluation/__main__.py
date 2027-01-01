@@ -23,7 +23,8 @@ from pathlib import Path
 
 # Set before resolvelane.api is imported: importing it builds the server's application, which
 # must not open the development database or send its payments during an evaluation.
-os.environ["RESOLVELANE_DATABASE"] = ":memory:"
+# Each store gets a scratch schema in the configured Postgres, dropped when the scenario ends.
+os.environ["RESOLVELANE_DATABASE_SCRATCH"] = "true"
 os.environ["RESOLVELANE_PAYMENTS"] = "paused"  # scenarios send payments themselves
 os.environ.pop("RESOLVELANE_MCP_CONFIG", None)  # scenarios do not depend on external services
 

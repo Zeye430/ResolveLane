@@ -11,7 +11,8 @@ import pytest
 
 from resolvelane.access import TokenRegistry
 from resolvelane.api import create_app
-from resolvelane.case_store import CaseStore
+from resolvelane.store import CaseStore
+from resolvelane.store.cases import case_key
 from resolvelane.domain.case import CaseStatus, Issue
 from resolvelane.llm import LLMProvider
 from resolvelane.recognition import KeywordRecognizer, load_recognizer
@@ -377,23 +378,28 @@ class StubAgent:
         return AgentDraft("Agent reply.", None, [], 1)
 
 
-def test_agent_call_does_not_hold_the_case_lock():
+def test_agent_call_does_not_hold_the_case_lock(open_transactions):
+    # Ported from v1's process lock: while the agent writes, no transaction of the store is open,
+    # and another request can lock the same case and commit to it.
     api = Api()
-    acquired = []
+    first = api.chat("Where is my order?", "demo-order-1001")
+    during = []
 
     def other_thread_takes_the_lock():
         def take():
-            got = api.store.lock.acquire(timeout=1)
-            acquired.append(got)
-            if got:
-                api.store.lock.release()
+            with api.store.write(case_key(first["case_id"])):
+                case = api.store.get(first["case_id"])
+                case.review_notes.append("Checked by another request")
+                api.store.commit(case)
+            during.append(True)
+        during.append(open_transactions(api.store))
         worker = threading.Thread(target=take)
         worker.start()
-        worker.join()
+        worker.join(timeout=5)
 
     api.app.state.reply_agent = StubAgent(other_thread_takes_the_lock)
-    assert api.chat("Where is my order?", "demo-order-1001")["reply"] == "Agent reply."
-    assert acquired == [True]
+    assert api.chat("Where is my order?", case_id=first["case_id"])["reply"] == "Agent reply."
+    assert during == [0, True]
 
 
 def test_case_changed_while_the_agent_wrote_gets_the_rule_based_reply():

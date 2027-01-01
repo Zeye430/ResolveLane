@@ -7,7 +7,7 @@ domain later are not exposed unless they are added here deliberately.
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from resolvelane.domain.case import CaseStatus, Issue, MessageRole
 from resolvelane.domain.delivery import DeliveryEventType, OrderStatus
@@ -16,6 +16,18 @@ from resolvelane.domain.refund import PaymentStatus, RefundStatus
 
 class _View(BaseModel):
     model_config = ConfigDict(from_attributes=True, frozen=True)
+
+
+class _Request(BaseModel):
+    """A request body. Postgres text cannot hold U+0000, so text carrying it is refused here, before
+    any work is done (a model call, a lock), rather than failing at the commit."""
+
+    @field_validator("*")
+    @classmethod
+    def _no_nul(cls, value):
+        if isinstance(value, str) and "\x00" in value:
+            raise ValueError("text must not contain the NUL character (U+0000)")
+        return value
 
 
 class OrderItemView(_View):
@@ -64,7 +76,7 @@ class CitationView(_View):
     section: str
 
 
-class ChatRequest(BaseModel):
+class ChatRequest(_Request):
     message: str = Field(min_length=1, max_length=2000)
     order_id: str | None = Field(default=None, min_length=1, max_length=64)
     case_id: str | None = Field(default=None, min_length=1, max_length=64,
@@ -271,11 +283,11 @@ class QueuePageView(BaseModel):
     next_cursor: str | None = Field(description="Pass as cursor to read the next page; null on the last page")
 
 
-class SupportReplyRequest(BaseModel):
+class SupportReplyRequest(_Request):
     text: str = Field(min_length=1, max_length=2000)
 
 
-class ResolveRequest(BaseModel):
+class ResolveRequest(_Request):
     note: str = Field(min_length=1, max_length=500, description="Internal note on how the case was resolved")
 
 
@@ -285,12 +297,12 @@ class SupportActionResponse(BaseModel):
     message_count: int
 
 
-class RefundItemRequest(BaseModel):
+class RefundItemRequest(_Request):
     item_id: str = Field(min_length=1, max_length=64)
     quantity: int = Field(ge=1, le=99)
 
 
-class RefundProposalRequest(BaseModel):
+class RefundProposalRequest(_Request):
     items: list[RefundItemRequest] = Field(max_length=50, description="Order items to refund, each once")
     include_delivery_fee: bool = False
     reason: str = Field(min_length=1, max_length=500, description="Internal: why this refund")
@@ -300,7 +312,7 @@ class RefundRevisionRequest(RefundProposalRequest):
     revises: int = Field(ge=1, description="The version this revision replaces; it must be the current one")
 
 
-class RefundDecisionRequest(BaseModel):
+class RefundDecisionRequest(_Request):
     version: int = Field(ge=1, description="The version reviewed; it must be the current one")
     note: str = Field(default="", max_length=500, description="Internal note on the decision")
 

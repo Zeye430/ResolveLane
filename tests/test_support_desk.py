@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -7,7 +8,7 @@ import pytest
 
 from resolvelane.access import TokenRegistry
 from resolvelane.api import create_app
-from resolvelane.case_store import CaseStore
+from resolvelane.store import CaseStore
 from resolvelane.domain.case import Issue
 from resolvelane.reply_agent import AgentDraft
 
@@ -96,6 +97,19 @@ def test_queue_is_read_a_page_at_a_time(desk):
 def test_invalid_cursor_is_rejected(desk):
     assert desk.send("GET", "/api/v1/support/cases", "demo-agent-301", expect=400,
                      params={"cursor": "not-a-cursor"}).json() == {"detail": "Invalid cursor"}
+
+
+@pytest.mark.parametrize("position", ["not-a-date", "2026-01-15T18:00:00", 42])
+def test_well_formed_cursor_with_a_bad_position_is_rejected(desk, position):
+    cursor = base64.urlsafe_b64encode(json.dumps([position, "case-x"]).encode()).decode()
+    assert desk.send("GET", "/api/v1/support/cases", "demo-agent-301", expect=400,
+                     params={"cursor": cursor}).json() == {"detail": "Invalid cursor"}
+
+
+def test_cursor_with_nul_in_its_case_id_is_rejected(desk):
+    cursor = base64.urlsafe_b64encode(json.dumps(["2026-01-15T18:00:00+00:00", "case-\u0000"]).encode()).decode()
+    assert desk.send("GET", "/api/v1/support/cases", "demo-agent-301", expect=400,
+                     params={"cursor": cursor}).json() == {"detail": "Invalid cursor"}
 
 
 def test_desk_is_for_support_agents_only(desk):
@@ -209,9 +223,8 @@ def test_agent_actions_are_idempotent(desk):
     assert desk.resolve(case_id, key="resolve-1").headers["Idempotent-Replayed"] == "true"
 
 
-def test_transitions_survive_a_restart(tmp_path):
-    path = str(tmp_path / "cases.sqlite3")
-    store = CaseStore(path, clock=Clock())
+def test_transitions_survive_a_restart(scratch_database, reopen):
+    store = CaseStore(scratch_database, clock=Clock())
     app = create_app(TokenRegistry(TOKENS), case_store=store)
     desk = Desk.__new__(Desk)
     desk.store, desk.app = store, app
@@ -220,7 +233,7 @@ def test_transitions_survive_a_restart(tmp_path):
     desk.resolve(case_id)
     store.close()
 
-    reopened = CaseStore(path).get(case_id)
+    reopened = CaseStore(reopen(scratch_database)).get(case_id)
     assert [item.to_status.value for item in reopened.transitions] == ["needs_review", "resolved"]
     assert reopened.messages[-1].author_id == "demo-agent-301"
 
@@ -298,15 +311,14 @@ def test_rule_based_reply_without_an_agent_is_not_a_fallback(desk):
     assert (trace["written_by"], trace["fallback"], trace["model"]) == ("rules", "none", None)
 
 
-def test_traces_survive_a_restart(tmp_path):
-    path = str(tmp_path / "cases.sqlite3")
-    store = CaseStore(path, clock=Clock())
+def test_traces_survive_a_restart(scratch_database, reopen):
+    store = CaseStore(scratch_database, clock=Clock())
     desk = Desk.__new__(Desk)
     desk.store, desk.app = store, create_app(TokenRegistry(TOKENS), case_store=store,
                                              reply_agent=TracedAgent(AgentDraft("Noted.", None, [], 1)))
     case_id = desk.chat("One of my wraps is missing.")["case_id"]
     store.close()
-    trace = CaseStore(path).get(case_id).messages[1].trace
+    trace = CaseStore(reopen(scratch_database)).get(case_id).messages[1].trace
     assert trace.written_by == "agent" and trace.issues == (Issue.MISSING_ITEM,) and trace.model == "test-model"
 
 
@@ -342,11 +354,8 @@ def test_each_reply_records_the_model_usage_it_cost_even_when_its_draft_is_not_u
     assert second["written_by"] == "rules" and second["usage"]["calls"] == 1 and second["usage"]["cost_usd"] == 0.0042
 
 
-def test_usage_without_prices_is_counted_in_tokens_only_and_old_traces_have_none(tmp_path):
-    import sqlite3
-
-    path = str(tmp_path / "cases.sqlite3")
-    store = CaseStore(path, clock=Clock())
+def test_usage_without_prices_is_counted_in_tokens_only_and_old_traces_have_none(scratch_database, reopen):
+    store = CaseStore(scratch_database, clock=Clock())
     desk = Desk.__new__(Desk)
     desk.store, desk.app = store, create_app(TokenRegistry(TOKENS), case_store=store,
                                              reply_agent=MeteredAgent(AgentDraft("Noted.", None, [], 1)))
@@ -356,8 +365,8 @@ def test_usage_without_prices_is_counted_in_tokens_only_and_old_traces_have_none
     store.close()
 
     # A trace stored before usage was recorded.
-    with sqlite3.connect(path) as db:
-        stored = json.loads(db.execute("SELECT trace FROM case_messages WHERE trace IS NOT NULL").fetchone()[0])
+    with scratch_database.connect() as db:
+        stored = db.execute("SELECT trace FROM case_messages WHERE trace IS NOT NULL").fetchone()["trace"]
         del stored["usage"]
-        db.execute("UPDATE case_messages SET trace = ? WHERE trace IS NOT NULL", (json.dumps(stored),))
-    assert CaseStore(path).get(case_id).messages[1].trace.usage is None
+        db.execute("UPDATE case_messages SET trace = %s::jsonb WHERE trace IS NOT NULL", (json.dumps(stored),))
+    assert CaseStore(reopen(scratch_database)).get(case_id).messages[1].trace.usage is None

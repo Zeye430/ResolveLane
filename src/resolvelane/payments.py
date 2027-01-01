@@ -29,13 +29,15 @@ import os
 import threading
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Protocol
 
 from resolvelane import metrics
-from resolvelane.case_store import CaseStore
+from resolvelane.logs import trace_context
+from resolvelane.store import CaseStore, StoreBusy
+from resolvelane.store.cases import case_key
 from resolvelane.domain.case import Case, CaseMessage, CaseStatus, MessageRole
 from resolvelane.domain.refund import FINAL_PAYMENT_STATUSES, Payment, PaymentStatus, Refund
 from resolvelane.refunds import describe, money
@@ -76,7 +78,7 @@ def _find(case: Case, payment_id: str) -> tuple[Refund, Payment]:
 
 
 def _claim(cases: CaseStore, case_id: str, payment_id: str) -> _Claim | None:
-    with cases.lock:
+    with cases.write(case_key(case_id)):
         case = cases.get(case_id)
         _, payment = _find(case, payment_id)
         now = cases.clock()
@@ -114,7 +116,7 @@ def _to_review(case: Case, now: datetime, note: str) -> None:
 
 
 def _record(cases: CaseStore, claim: _Claim, result: ProviderRefund | None, error: str) -> PaymentStatus:
-    with cases.lock:
+    with cases.write(case_key(claim.case_id)):
         case = cases.get(claim.case_id)
         refund, payment = _find(case, claim.payment.payment_id)
         now = cases.clock()
@@ -151,16 +153,28 @@ def _record(cases: CaseStore, claim: _Claim, result: ProviderRefund | None, erro
         return payment.status
 
 
-def send_due(cases: CaseStore, provider: PaymentProvider, limit: int = 20) -> int:
-    """Attempt every payment that is due; returns how many were attempted."""
+def send_due(cases: CaseStore, provider: PaymentProvider, limit: int = 20,
+             stop: threading.Event | None = None, after_each: Callable[[], None] | None = None) -> int:
+    """Attempt every payment that is due; returns how many were attempted. ``stop`` is checked
+    before each payment and ``after_each`` runs after each one (the worker's heartbeat)."""
     attempted = 0
     for case_id, payment_id in cases.due_payments(cases.clock(), limit):
-        claim = _claim(cases, case_id, payment_id)
-        if claim is None:
-            continue
-        result, error = _ask(provider, claim)
-        _record(cases, claim, result, error)
-        attempted += 1
+        if stop is not None and stop.is_set():
+            break
+        with trace_context():  # each attempt's log lines share a trace ID
+            try:
+                claim = _claim(cases, case_id, payment_id)
+                if claim is not None:
+                    result, error = _ask(provider, claim)
+                    _record(cases, claim, result, error)
+                    attempted += 1
+            except StoreBusy:
+                # The case stayed locked: skip this payment and go on with the others. If the
+                # provider was already asked, the claim's lease expires and the next attempt looks
+                # the refund up with the provider before sending anything.
+                logger.warning("payment_skipped_case_busy case=%s payment=%s", case_id, payment_id)
+        if after_each is not None:
+            after_each()
     return attempted
 
 

@@ -1,6 +1,6 @@
 import asyncio
 import json
-import sqlite3
+import psycopg
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -9,7 +9,7 @@ import pytest
 
 from resolvelane.access import TokenRegistry
 from resolvelane.api import create_app
-from resolvelane.case_store import CaseStore
+from resolvelane.store import CaseStore
 from resolvelane.domain.case import CaseStatus
 from resolvelane.llm import LLMProvider
 from resolvelane.refunds import RefundInvalid, RefundProposal, Refunded, describe, price_refund
@@ -120,9 +120,9 @@ class DraftingAgent:
 
 
 class Desk:
-    def __init__(self, path=None):
+    def __init__(self, database=None):
         self.agent = DraftingAgent()
-        self.store = CaseStore(path, clock=Clock()) if path else CaseStore(clock=Clock())
+        self.store = CaseStore(database, clock=Clock())
         self.app = create_app(TokenRegistry(TOKENS), case_store=self.store, reply_agent=self.agent)
 
     def send(self, method, path, who, expect=200, key=None, **kwargs):
@@ -234,6 +234,26 @@ def test_approval_tells_the_customer_and_is_final(desk):
     desk.reject(refund_id, 1, expect=409)
 
 
+def test_an_agent_cannot_approve_their_own_proposal(desk):
+    """Separation of duties (v2, P0): the approver is never the author of the approved version."""
+    case_id = desk.chat("Where is my order?")["case_id"]
+    refund = desk.propose(case_id)
+    assert desk.approve(refund["refund_id"], 1, expect=403) == {
+        "detail": "You wrote this version of the refund; another support agent must approve it"}
+    stored = desk.store.get(case_id).refunds[0]
+    assert stored.status.value == "proposed" and stored.payment is None
+    assert desk.approve(refund["refund_id"], 1, agent="demo-agent-302")["status"] == "approved"
+
+
+def test_an_agent_cannot_approve_their_own_revision(desk):
+    case_id = desk.chat("One of my wraps is missing.", proposal=ask())["case_id"]
+    refund_id = desk.refund(case_id)["refund_id"]
+    desk.revise(refund_id, 1, (("item-1", 2),), agent="demo-agent-302")
+    desk.approve(refund_id, 2, agent="demo-agent-302", expect=403)
+    # The author of the version decides who may approve: 301 wrote no version of this refund.
+    assert desk.approve(refund_id, 2)["amount_minor"] == 1900
+
+
 def test_rejection_is_internal(desk):
     case_id = desk.chat("One of my wraps is missing.", proposal=ask())["case_id"]
     refund_id = desk.refund(case_id)["refund_id"]
@@ -324,30 +344,28 @@ def test_assistant_states_an_approved_refund_from_the_facts(desk):
 
 # --- the record -----------------------------------------------------------------------------
 
-def test_refunds_survive_a_restart_and_cannot_be_rewritten(tmp_path):
-    path = str(tmp_path / "cases.sqlite3")
-    desk = Desk(path)
+def test_refunds_survive_a_restart_and_cannot_be_rewritten(scratch_database, reopen):
+    desk = Desk(scratch_database)
     case_id = desk.chat("One of my wraps is missing.", proposal=ask())["case_id"]
     refund_id = desk.refund(case_id)["refund_id"]
     desk.revise(refund_id, 1, (("item-1", 2),))
-    desk.approve(refund_id, 2)
+    desk.approve(refund_id, 2, agent="demo-agent-302")  # demo-agent-301 wrote version 2
     desk.store.close()
 
-    reopened = CaseStore(path)
+    reopened = CaseStore(reopen(scratch_database))
     refund = reopened.get(case_id).refunds[0]
     assert (refund.status.value, refund.decided_version, refund.decided.amount_minor) == ("approved", 2, 1900)
     assert describe(refund.decided) == "2 x Vegetable wrap"
     assert [version.amount_minor for version in reopened.approved_refunds("demo-order-1001")] == [1900]
     reopened.close()
 
-    db = sqlite3.connect(path)
-    for statement in ("UPDATE refund_versions SET amount_minor = 1 WHERE refund_id = ?",
-                      "DELETE FROM refund_versions WHERE refund_id = ?",
-                      "UPDATE refunds SET status = 'rejected' WHERE refund_id = ?",
-                      "DELETE FROM refunds WHERE refund_id = ?"):
-        with pytest.raises(sqlite3.IntegrityError):
-            db.execute(statement, (refund_id,))
-    db.close()
+    with scratch_database.connect() as db:
+        for statement in ("UPDATE refund_versions SET amount_minor = 1 WHERE refund_id = %s",
+                          "DELETE FROM refund_versions WHERE refund_id = %s",
+                          "UPDATE refunds SET status = 'rejected' WHERE refund_id = %s",
+                          "DELETE FROM refunds WHERE refund_id = %s"):
+            with pytest.raises(psycopg.IntegrityError):
+                db.execute(statement, (refund_id,))
 
 
 # --- the reply check ----------------------------------------------------------------------
@@ -382,12 +400,12 @@ def test_agent_drafts_through_the_tool_and_the_reply_names_the_review():
     assert result.reply.endswith("A support agent will review your case.")
 
 
-def test_saying_a_refund_is_approved_needs_an_approved_refund(tmp_path):
+def test_saying_a_refund_is_approved_needs_an_approved_refund(scratch_database):
     llm, _ = scripted(answer("Your refund has been approved."))
     with pytest.raises(Exception, match="commits_to_an_outcome"):
         ReplyAgent(llm, POLICIES).draft(reply_request("Is my refund approved?"))
 
-    desk = Desk(str(tmp_path / "cases.sqlite3"))
+    desk = Desk(scratch_database)
     case_id = desk.chat("One of my wraps is missing.", proposal=ask())["case_id"]
     desk.approve(desk.refund(case_id)["refund_id"], 1)
     approved = desk.store.get(case_id).refunds

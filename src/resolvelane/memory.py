@@ -21,7 +21,7 @@ from datetime import datetime, timedelta
 
 import anthropic
 
-from resolvelane.case_store import CaseStore
+from resolvelane.store import CaseStore, StoreBusy
 from resolvelane.domain.case import CaseMessage, CaseSummary, EarlierCase
 from resolvelane.llm import REQUEST_ERRORS, LLMProvider, create_message
 
@@ -108,7 +108,7 @@ class CaseSummarizer:
     def summarize(self, case_id: str) -> CaseSummary | None:
         """Fold the case's older uncovered messages into a new summary version, if enough have
         accumulated. Returns the new summary, or None when nothing was written."""
-        with self.cases.lock:
+        with self.cases.read():
             case, previous = self.cases.get(case_id), self.cases.summary(case_id)
         if case is None or not needs_summary(len(case.messages), previous):
             return None
@@ -120,7 +120,13 @@ class CaseSummarizer:
             logger.warning("case_summary_failed case=%s reason=%s", case_id, error)
             return None
         summary = CaseSummary(text, end, previous.version + 1 if previous else 1, self.cases.clock())
-        if not self.cases.save_summary(case_id, summary):
+        try:
+            saved = self.cases.save_summary(case_id, summary)
+        except StoreBusy:
+            # The case stayed locked; the next message of the case asks for a summary again.
+            logger.warning("case_summary_busy case=%s version=%d", case_id, summary.version)
+            return None
+        if not saved:
             logger.info("case_summary_superseded case=%s version=%d", case_id, summary.version)
             return None
         logger.info("case_summary case=%s version=%d covers=%d", case_id, summary.version, summary.covers)

@@ -10,7 +10,8 @@ import pytest
 
 from resolvelane.access import TokenRegistry
 from resolvelane.api import create_app
-from resolvelane.case_store import CaseStore
+from resolvelane.store import CaseStore
+from resolvelane.store.cases import case_key
 from resolvelane.domain.case import CaseMessage, Issue, MessageRole
 from resolvelane.embeddings import EmbeddingError
 from resolvelane.recognition import (DEFAULT_MODEL, SYSTEM_PROMPT, CascadeRecognizer, KeywordRecognizer, KeywordTier,
@@ -224,22 +225,25 @@ def test_unclassified_follow_up_on_a_case_in_review_only_reports_the_review():
     assert second["case_status"] == "needs_review"
 
 
-def test_model_call_does_not_hold_the_case_lock():
-    acquired = []
+def test_model_call_does_not_hold_the_case_lock(open_transactions):
+    # Ported from v1's process lock: during the model call no transaction of the store is open,
+    # and another request can take a case lock and commit.
+    during = []
 
-    def try_lock_from_another_thread():
-        got = chat.store.lock.acquire(timeout=1)
-        acquired.append(got)
-        if got:
-            chat.store.lock.release()
+    def write_from_another_thread():
+        other = chat.store.new_case("demo-customer-102")
+        with chat.store.write(case_key(other.case_id)):
+            chat.store.commit(other)
+        during.append(chat.store.get(other.case_id) is not None)
 
     def other_request_can_proceed():
-        worker = threading.Thread(target=try_lock_from_another_thread)
+        during.append(open_transactions(chat.store))
+        worker = threading.Thread(target=write_from_another_thread)
         worker.start()
-        worker.join()
+        worker.join(timeout=5)
 
     chat(StaticRecognizer(Issue.DELIVERY_STATUS, check=other_request_can_proceed), "Where is demo-order-1001?")
-    assert acquired == [True]
+    assert during == [0, True]
 
 
 def test_case_bound_while_the_model_ran_is_still_checked():

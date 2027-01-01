@@ -42,7 +42,7 @@ flowchart LR
     A["Reply agent"]
     G["Tool gateway"]
   end
-  DB[("SQLite<br/>cases, reply traces,<br/>refund versions, payment outbox")]
+  DB[("Postgres<br/>cases, reply traces,<br/>refund versions, payment outbox")]
   HC["Help center<br/>BM25 + embeddings"]
   MCP["Courier tracking<br/>MCP server, simulated"]
   PSP["Payment provider<br/>simulated"]
@@ -189,21 +189,25 @@ Most of the work is in cases that are easy to miss. Each row is pinned by a test
 Docker is the quickest way to run it; nothing else is needed.
 
 ```bash
-cp .env.example .env            # invented demo accounts; add a model key to have replies written by a model
-docker compose up --build       # http://localhost:8080
+cp .env.example .env            # invented demo accounts; compose uses the model simulator, not a model key
+docker compose up --build --wait   # http://localhost:8080
 ```
 
-Without a model key, issues are recognized by the local model and keywords and replies are built by rules, so the workflow runs end to end offline. To have the agent write replies, set `ANTHROPIC_API_KEY` in `.env`, with `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` for any Anthropic-compatible provider. `docker compose --profile monitoring up --build` adds Prometheus with the alert rules at http://localhost:9090.
+`docker compose up` starts one of each service: Postgres, Redis, one Kafka broker, the order, payment and model simulators, the API, the payment worker, the web interface, Prometheus with the alert rules (http://localhost:9090), Grafana (http://localhost:3001, `admin` / `resolvelane-local`) and Langfuse for traces (http://localhost:3000, `dev@resolvelane.local` with the same password). A one-shot `migrate` service upgrades the schema before the API and worker start. In compose the API talks to the model simulator, so no model key is used and nothing is billed. `scripts/scale.sh 2` runs two API and two worker containers and waits until all are healthy; `python3 scripts/compose_smoke.py` checks that a chat turn reaches Langfuse and Grafana.
+
+Without Docker and without a model key, issues are recognized by the local model and keywords and replies are built by rules, so the workflow runs end to end offline. To have the agent write replies, set `ANTHROPIC_API_KEY` in `.env`, with `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` for any Anthropic-compatible provider.
 
 <details>
 <summary>Without Docker</summary>
 
-Python 3.10 or newer and Node.js 20.19 or newer.
+Python 3.10 or newer, Node.js 20.19 or newer and Postgres 17 (`docker compose up -d postgres` gives one on localhost:5432).
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 python -m pip install -e '.[dev,local-embedding,mcp]'
 cp .env.example .env && set -a && source .env && set +a
+export RESOLVELANE_DATABASE_URL=postgresql://resolvelane:resolvelane@localhost:5432/resolvelane
+python -m resolvelane.store migrate                          # the API never migrates at start-up
 uvicorn resolvelane.api:app --reload                         # API on http://127.0.0.1:8000, docs at /docs
 
 # in a second terminal
@@ -213,7 +217,7 @@ cd frontend && npm install && npm run dev                    # http://localhost:
 The development server forwards `/api` to the API; set `RESOLVELANE_API_URL` when the API runs on another port. The local embedding tier needs Python 3.14 or older; on newer versions install `.[dev,mcp]` and the tier is skipped.
 
 ```bash
-python -m pytest                                             # backend tests, offline
+python -m pytest                                             # backend tests, offline, on the resolvelane_test database
 cd frontend && npm test && npm run typecheck                 # frontend tests and types
 ```
 
@@ -231,7 +235,7 @@ The full suite runs with `python -m resolvelane.evaluation --repeat 3`. It calls
 
 ## Limitations
 
-- One process: a lock in the process orders changes to a case. Several workers would need a server database with row locks.
+- Changes to a case are ordered by a Postgres advisory lock per case, so several API and worker processes can share a database. There is no event stream or consumer yet; Redis and Kafka run but nothing uses them.
 - Screens poll every few seconds; there is no push channel.
 - Cases are not assigned to agents, and agents cannot yet create or revise refund proposals in the web interface (the API supports it). Nor can they act on a declined payment except by resolving the case with a note.
 - Static bearer tokens identify fictional accounts. They are a development mechanism, not authentication for real users.
@@ -250,14 +254,18 @@ src/resolvelane/
   tools.py, mcp_client.py tool gateway and MCP connections
   knowledge.py, skills.py help center search and handling guides
   refunds.py, payments.py refund pricing, versions and the payment outbox
-  case_store.py           SQLite storage, migrations and protective triggers
+  settings.py             infrastructure settings, read once from the environment
+  logs.py, tracing.py     JSON logs with a trace ID; OpenTelemetry spans sent to Langfuse
+  store/                  Postgres unit of work, case storage, migrations and protective triggers
+  worker/                 the process that sends refund payments
   llm.py, metrics.py      model calls with usage and cost; Prometheus metrics
   evaluation/             scenarios, runner, judge and reports
-  simulator/              invented orders, help center, courier service and payment provider
+  simulator/              invented orders, help center, courier service, payment provider and model, also as HTTP services
 frontend/                 React and TypeScript web interface for the three roles
 skills/                   handling guides the agent receives, by issue or keyword
 evals/                    scenarios, judge calibration labels and the baseline
-ops/prometheus/           scrape configuration and alert rules
+ops/                      Prometheus scrape configuration and alert rules, Grafana dashboards, Postgres start-up
+scripts/                  scale.sh and the compose smoke test
 tests/                    backend tests
 ```
 
@@ -277,7 +285,13 @@ Settings are read from environment variables; `.env.example` documents each one.
 | `RESOLVELANE_EMBEDDING_API_KEY`, `_BASE_URL`, `_MODEL`, `_TIMEOUT_S` | The remote embedding tier, any OpenAI-compatible `/embeddings` endpoint |
 | `RESOLVELANE_LOCAL_EMBEDDING_MODEL`, `RESOLVELANE_MODEL_CACHE_DIR` | The local embedding model (`off` disables it) and where it is cached |
 | `RESOLVELANE_EMBEDDING_THRESHOLD`, `_MARGIN` and `RESOLVELANE_LOCAL_EMBEDDING_THRESHOLD`, `_MARGIN` | Thresholds for a model without calibrated ones |
-| `RESOLVELANE_DATABASE` | SQLite file, `data/resolvelane.sqlite3` by default; `:memory:` keeps nothing |
+| `RESOLVELANE_DATABASE_URL` | Postgres database, `postgresql://` only |
+| `RESOLVELANE_DATABASE_SCRATCH` | `true` gives each process a private schema, dropped at exit; tests use it |
+| `RESOLVELANE_DATABASE_LOCK_TIMEOUT_S` | How long a write waits for a busy case, 5 seconds by default; then `503` with `Retry-After` |
+| `RESOLVELANE_DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_S` | The server ends a session left idle inside a transaction after this long, 60 seconds by default |
+| `RESOLVELANE_TEST_DATABASE_URL` | The database pytest uses, `resolvelane_test` on localhost by default |
+| `RESOLVELANE_LOG_FORMAT` | `json` (default) writes one JSON object per line with the trace ID; `text` is for reading |
+| `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | Where spans are sent; without them tracing is off |
 | `RESOLVELANE_SKILLS_DIR` | Directory of handling guides |
 | `RESOLVELANE_MCP_CONFIG` | MCP servers, for example `mcp_servers.example.json` |
 | `RESOLVELANE_PAYMENTS` | `paused` keeps approved refunds in the outbox |
@@ -286,7 +300,7 @@ Settings are read from environment variables; `.env.example` documents each one.
 | `RESOLVELANE_JUDGE_API_KEY`, `_BASE_URL`, `_MODEL` | The evaluation judge on its own provider |
 | `RESOLVELANE_EVALS` | Directory of evaluation reports the API serves to operators |
 
-In Docker Compose, `RESOLVELANE_DEMO_SIGN_IN` (on by default) offers the accounts on the sign-in page, `RESOLVELANE_WEB_PORT` and `RESOLVELANE_PROMETHEUS_PORT` set the ports, and `RESOLVELANE_METRICS_TOKEN` is the operator token Prometheus scrapes with.
+In Docker Compose, `RESOLVELANE_DEMO_SIGN_IN` (on by default) offers the accounts on the sign-in page, `RESOLVELANE_WEB_PORT`, `RESOLVELANE_PROMETHEUS_PORT`, `RESOLVELANE_GRAFANA_PORT` and `RESOLVELANE_LANGFUSE_PORT` set the ports, and `RESOLVELANE_METRICS_TOKEN` is the operator token Prometheus scrapes with.
 
 </details>
 
@@ -402,7 +416,7 @@ python -m resolvelane.evaluation --save-baseline # make this full run the baseli
 <details>
 <summary>Storage and retries</summary>
 
-Cases, messages, traces, refunds and payments are stored in SQLite and survive a restart. The schema is versioned and upgraded on start-up; a database written by a newer version is refused. A request with an `Idempotency-Key` stores its response with the case in one transaction; a retry with the same key and body within 24 hours returns it with `Idempotent-Replayed: true`, and the same key with another body returns `422`. Keys are scoped to the caller.
+Cases, messages, traces, refunds and payments are stored in Postgres and survive a restart. The schema is versioned by numbered migrations that `python -m resolvelane.store migrate` applies under a lock, giving up after 30 seconds rather than queueing behind other work. The API does not migrate at start-up; it runs on its own schema version or the next one and refuses any other. A request with an `Idempotency-Key` stores its response with the case in one transaction; a retry with the same key and body within 24 hours returns it with `Idempotent-Replayed: true`, and the same key with another body returns `422`. Keys are scoped to the caller.
 
 </details>
 

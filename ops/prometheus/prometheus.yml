@@ -1,6 +1,7 @@
-# Prometheus for `docker compose --profile monitoring up`: scrapes the API's /metrics as the
-# operator and evaluates the alert rules kept with the code. Alertmanager is not part of the
-# demo; firing alerts are shown at http://localhost:9090/alerts.
+# Prometheus for `docker compose up`: scrapes every API container's /metrics as the operator
+# and evaluates the alert rules kept with the code. The API containers are found through
+# Docker's DNS, so `scripts/scale.sh 2` adds the second one without a config change.
+# Alertmanager is not part of the demo; firing alerts are shown at http://localhost:9090/alerts.
 global:
   scrape_interval: 15s
   evaluation_interval: 15s
@@ -11,8 +12,12 @@ rule_files:
 scrape_configs:
   - job_name: resolvelane
     metrics_path: /metrics
+    scrape_interval: 5s
     authorization:
       type: Bearer
       credentials_file: /tmp/operator-token  # written at start-up from RESOLVELANE_METRICS_TOKEN
-    static_configs:
-      - targets: ["api:8000"]
+    dns_sd_configs:
+      - names: ["api"]
+        type: A
+        port: 8000
+        refresh_interval: 10s

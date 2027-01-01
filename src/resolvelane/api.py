@@ -9,15 +9,16 @@ from contextlib import asynccontextmanager
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query, Request, Response
+from fastapi.responses import JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST
 from pydantic import BaseModel
 
 from resolvelane import metrics
 
 from resolvelane.access import Principal, Role, TokenRegistry, load_token_registry
-from resolvelane.case_store import CaseStore, load_case_store
 from resolvelane.knowledge import HelpCenter
 from resolvelane.llm import load_llm_provider, load_prices
+from resolvelane.logs import configure_logging
 from resolvelane.memory import load_summary_queue
 from resolvelane.payments import PaymentProvider, load_payment_dispatcher
 from resolvelane.recognition import IssueRecognizer, load_local_embedder, load_recognizer
@@ -26,6 +27,9 @@ from resolvelane.domain.case import Case, CaseStatus
 from resolvelane.domain.refund import PaymentStatus, RefundStatus
 from resolvelane.evaluation.reports import REGRESSION_TOLERANCE, REPORT_ID, ReportStore, load_report_store
 from resolvelane.refunds import RefundInvalid, RefundProposal, payment_state
+from resolvelane.settings import Settings
+from resolvelane.store import CaseStore, StoreBusy, load_case_store
+from resolvelane.tracing import TraceMiddleware, configure_tracing
 from resolvelane.schemas import (CaseListView, CaseView, ChatRequest, ChatResponse, CitationView, CustomerOrderView,
                                  CustomerRefundView, ErrorResponse, EvalReportListView,
                                  EvalReportView, OrderListView, PrincipalView, QueuePageView, RefundActionResponse,
@@ -110,8 +114,9 @@ def _proposal(body: RefundProposalRequest) -> RefundProposal:
 def create_app(token_registry: TokenRegistry | None = None, order_source: OrderSource | None = None,
                case_store: CaseStore | None = None, recognizer: IssueRecognizer | None = None,
                reply_agent: ReplyAgent | None = None, payment_provider: PaymentProvider | None = None,
-               evaluation_reports: ReportStore | None = None) -> FastAPI:
-    owned_store = load_case_store() if case_store is None else None
+               evaluation_reports: ReportStore | None = None, settings: Settings | None = None) -> FastAPI:
+    settings = settings or Settings.from_env()
+    owned_store = load_case_store(settings) if case_store is None else None
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -144,8 +149,26 @@ def create_app(token_registry: TokenRegistry | None = None, order_source: OrderS
     # Summaries are only needed by the reply agent, and use the same provider.
     app.state.summaries = load_summary_queue(getattr(app.state.reply_agent, "llm", None), app.state.case_store)
     app.state.payment_provider = payment_provider if payment_provider is not None else load_payment_provider()
-    app.state.payments = load_payment_dispatcher(app.state.case_store, app.state.payment_provider)
+    # With a separate worker service (RESOLVELANE_API_DISPATCHES_PAYMENTS=false) the API only writes
+    # the outbox, and the workers send it.
+    app.state.payments = (load_payment_dispatcher(app.state.case_store, app.state.payment_provider)
+                          if settings.api_dispatches_payments else None)
     app.state.evaluation_reports = evaluation_reports if evaluation_reports is not None else load_report_store()
+
+    @app.exception_handler(StoreBusy)
+    async def store_busy(request: Request, error: StoreBusy) -> JSONResponse:
+        # A lock or connection was not free in time; nothing was written, so a retry is safe.
+        logger.warning("store_busy route=%s error=%s", getattr(request.scope.get("route"), "path", "unmatched"),
+                       error)
+        return JSONResponse({"detail": "This case is busy; retry shortly"}, status_code=503,
+                            headers={"Retry-After": str(StoreBusy.retry_after_s)})
+
+    @app.middleware("http")
+    async def refuse_nul_in_paths(request: Request, call_next):
+        # IDs are Postgres text, which cannot hold U+0000, so no case, order or refund has such an ID.
+        if "\x00" in request.url.path:
+            return JSONResponse({"detail": "Not found"}, status_code=404)
+        return await call_next(request)
 
     @app.middleware("http")
     async def measure(request: Request, call_next):
@@ -160,6 +183,9 @@ def create_app(token_registry: TokenRegistry | None = None, order_source: OrderS
             route = getattr(request.scope.get("route"), "path", "unmatched")
             metrics.HTTP_REQUESTS.labels(route, request.method, str(status)).inc()
             metrics.HTTP_SECONDS.labels(route).observe(time.perf_counter() - started)
+
+    # Outermost, so every log line and span of a request, including the metrics above, has its trace ID.
+    app.add_middleware(TraceMiddleware)
 
     @app.get("/health", response_model=HealthResponse, tags=["Health"])
     def health() -> HealthResponse:
@@ -325,6 +351,9 @@ def create_app(token_registry: TokenRegistry | None = None, order_source: OrderS
             raise HTTPException(409, "This case is resolved") from None
         except support_desk.RefundConflict as error:
             raise HTTPException(409, str(error)) from None
+        except support_desk.SelfApproval:
+            raise HTTPException(403, "You wrote this version of the refund; another support agent must "
+                                     "approve it") from None
         except RefundInvalid as error:
             raise HTTPException(422, str(error)) from None
         except support_desk.IdempotencyKeyReused:
@@ -469,15 +498,12 @@ def _load_mcp():
     return load_mcp_hub()
 
 
-def _show_application_logs() -> None:
-    """Print ResolveLane's INFO records when served by uvicorn, which only configures its own loggers."""
-    package_logger = logging.getLogger("resolvelane")
-    if not package_logger.handlers:
-        handler = logging.StreamHandler()
-        handler.setFormatter(logging.Formatter("%(levelname)s:     %(name)s %(message)s"))
-        package_logger.addHandler(handler)
-        package_logger.setLevel(logging.INFO)
+def _serve() -> FastAPI:
+    """The application uvicorn serves: logs (JSON by default) and tracing first, so start-up is logged."""
+    settings = Settings.from_env()
+    configure_logging(settings)
+    configure_tracing(settings)
+    return create_app(settings=settings)
 
 
-_show_application_logs()  # before the app is built, so startup messages are shown
-app = create_app()
+app = _serve()
