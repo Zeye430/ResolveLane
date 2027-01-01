@@ -152,7 +152,9 @@ class ToolBox:
     def _get_charges(self) -> ToolResult:
         row = self._own_order(self.workflow.order_id)
         payment = (row.snapshot.get("payment") or {}) if row is not None else {}
-        data = {"order_id": row.order_id if row else None, "payment": payment}
+        if row is None or payment.get("amount_minor") is None:
+            return ToolResult("get_charges", False, error="no_charge")   # nothing read: no charges_read
+        data = {"order_id": row.order_id, "payment": payment}
         return ToolResult("get_charges", True, data, event=self._event("get_charges", TOOLS["get_charges"], data))
 
     def _get_credit_balance(self) -> ToolResult:

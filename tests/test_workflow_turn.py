@@ -450,3 +450,29 @@ def test_naming_the_order_in_the_first_message_identifies_it(store):
     chat = Chat(store, agent=ScriptedAgent())
     turn = chat.send("my burger wasn't in the bag, order demo-order-2204")
     assert chat.workflows(turn.case_id)["missing_items"].state == "collect_items"
+
+
+def test_a_payment_question_in_chat_reads_the_orders_charge(store):
+    """Finding 14: the chat path opens payment_question without an order; the order is identified
+    first, and the explanation stands on a charge that was read."""
+    fixture_order(store)
+    chat = Chat(store, agent=ScriptedAgent())
+    turn = chat.send("I was charged twice, what is this charge?")
+    workflow = chat.workflows(turn.case_id)["payment_question"]
+    assert (workflow.state, workflow.order_id) == ("explained", "demo-order-2204")
+    read = [row for row in chat.orchestrator.workflows.transitions(workflow.key) if row["event"] == "charges_read"]
+    assert len(read) == 1
+    assert workflow.context["events"]["charges_read"]["payment"]["amount_minor"] == 1000
+
+
+def test_no_charge_read_means_no_explanation(store):
+    """Two recent orders and none named: the agent asks which order; nothing is explained."""
+    fixture_order(store)
+    project(store, snapshot("demo-order-2299"))
+    chat = Chat(store, agent=ScriptedAgent())
+    turn = chat.send("I was charged twice, what is this charge?")
+    workflow = chat.workflows(turn.case_id)["payment_question"]
+    assert workflow.state == "identify_order"
+    toolbox_result = __import__("resolvelane.orchestrator.agent", fromlist=["ToolBox"]).ToolBox(
+        chat.orchestrator, CUSTOMER, workflow, "turn-x").call(ToolCall("get_charges"))
+    assert toolbox_result.event is None

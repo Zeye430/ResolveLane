@@ -208,7 +208,8 @@ def test_a_courier_report_is_logged_or_handed_to_safety(store, category, expecte
 def test_payment_question_is_answered_from_the_charges_tool(store):
     project(store, snapshot())
     desk = Desk(store)
-    key = desk.open("payment_question", order_id="demo-order-2204")
+    key = desk.open("payment_question")
+    assert desk.identify(key) == "charges_requested"
     workflow = desk.orch.workflows.workflow(key)
     result = ToolBox(desk.orch, CUSTOMER, workflow, "turn-1").call(ToolCall("get_charges"))
     assert result.ok and result.data["payment"]["amount_minor"] == 1000
