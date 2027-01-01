@@ -364,8 +364,11 @@ class HttpOrderService:
             response.raise_for_status()
         return response.json()
 
-    def command(self, order_id: str, command_id: str) -> dict:
+    def command(self, order_id: str, command_id: str) -> dict | None:
+        """The command's answer, or None if the order service has no such command."""
         response = self.client.get(f"/orders/{order_id}/commands/{command_id}")
+        if response.status_code == 404:
+            return None
         if response.status_code not in (200, 202, 409):
             response.raise_for_status()
         return response.json()

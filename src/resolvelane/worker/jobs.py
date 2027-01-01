@@ -4,13 +4,20 @@
 case does its I/O first, with no transaction open, then applies the outcome and marks the job
 done in **one** unit of work holding the case lock, so the outcome and the completion commit
 together; a retried job finds its event already claimed (``workflow_events``) and does nothing.
-A handler that raises is retried with backoff and is ``dead`` after 5 attempts.
+A handler that raises is retried with backoff. A job a workflow waits on (its events, timers,
+effects, order commands and screening) is never given up: it keeps retrying at the longest
+backoff and is reported ``stuck``, because a dead one would leave its workflow waiting forever.
+Other jobs, and a cancel poll (the workflow's timer sends the next one), are ``dead`` after 5.
+A cancel whose answer is lost (a timeout, a 5xx) is treated as pending and polled by its command
+ID; a poll that finds no such command sends the cancel again under the same idempotency key.
 """
 
 from __future__ import annotations
 
 import logging
 import uuid
+
+import httpx
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -27,6 +34,19 @@ logger = logging.getLogger("resolvelane.worker.jobs")
 RETRY_PENDING = timedelta(seconds=30)
 CANCEL_RESULTS = {"cancelled": "cancel_cancelled", "not_cancelled": "cancel_not_cancelled", "pending": "cancel_pending"}
 CHANGE_RESULTS = {"applied": "change_applied", "note_added": "note_added", "refused": "change_refused"}
+WORKFLOW_JOBS = frozenset({"workflow_event", "workflow_timer", "remedy_effect", "order_command", "screen_input"})
+
+
+def _gives_up(job: Job) -> bool:
+    """Whether a job may be left dead after MAX_ATTEMPTS."""
+    return job.kind not in WORKFLOW_JOBS or job.payload.get("operation") == "poll_cancel"
+
+
+def _answer_lost(error: Exception) -> bool:
+    """The request may have reached the order service, but its answer did not reach us."""
+    if isinstance(error, httpx.HTTPStatusError):
+        return error.response.status_code >= 500
+    return isinstance(error, httpx.TransportError)
 
 
 def _key(payload: dict) -> WorkflowKey:
@@ -70,10 +90,11 @@ class JobRunner:
                 handlers[job.kind](job)
                 metrics.JOBS.labels(job.kind, "done").inc()
             except Exception as error:
-                state = self.jobs.fail(job, f"{type(error).__name__}: {error}", self.cases.clock())
+                state = self.jobs.fail(job, f"{type(error).__name__}: {error}", self.cases.clock(),
+                                       give_up=_gives_up(job))
                 metrics.JOBS.labels(job.kind, state).inc()
                 logger.warning("job_failed kind=%s job=%s attempts=%d state=%s error=%s", job.kind, job.job_id,
-                               job.attempts, state, type(error).__name__, exc_info=state == "dead")
+                               job.attempts, state, type(error).__name__, exc_info=state in ("dead", "stuck"))
         return len(jobs)
 
     def run_until_idle(self, rounds: int = 50) -> int:
@@ -121,8 +142,7 @@ class JobRunner:
         key = _key(payload)
         operation, command_id, order_id = payload["operation"], payload["command_id"], payload["order_id"]
         if operation in ("cancel", "poll_cancel"):
-            answer = (self.order_service.cancel(order_id, command_id, payload.get("requested_by", ""), command_id)
-                      if operation == "cancel" else self.order_service.command(order_id, command_id))
+            answer = self._cancel(operation, order_id, command_id, payload.get("requested_by", ""))
             if answer["result"] == "not_cancelled" and answer.get("stage") == "cancelled":
                 # Not by our command, but the order is cancelled (the platform or merchant got there first).
                 answer = {**answer, "result": "cancelled", "cancelled_by": "other"}
@@ -134,3 +154,18 @@ class JobRunner:
             raise ValueError(f"unknown order command {operation}")
         self._deliver(job, key, Event(kind, "command_result", event_id_for("result", command_id, answer["result"]),
                                       answer, actor="system:worker"))
+
+    def _cancel(self, operation: str, order_id: str, command_id: str, requested_by: str) -> dict:
+        if operation == "poll_cancel":
+            answer = self.order_service.command(order_id, command_id)
+            if answer is not None:
+                return answer
+            # The order service never saw the cancel (it was lost on the way): send it again.
+        try:
+            return self.order_service.cancel(order_id, command_id, requested_by, command_id)
+        except Exception as error:
+            if not _answer_lost(error):
+                raise
+            logger.warning("cancel_answer_lost order=%s command=%s error=%s", order_id, command_id,
+                           type(error).__name__)
+            return {"result": "pending", "command_id": command_id, "answer_lost": True}

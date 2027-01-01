@@ -5,7 +5,8 @@ is one), so it exists if and only if the cause committed. ``dedup_key`` makes a 
 its job once, however often it is retried. A claim takes a lease with a fresh token; only that
 token can finish or fail the job, so a worker that lost its lease cannot overwrite a newer
 attempt. A job that fails ``MAX_ATTEMPTS`` times is ``dead``, with its error, and never blocks
-other jobs.
+other jobs, unless its caller says it must not give up (a workflow waits on it): then it stays
+``ready`` and is retried at the longest backoff for as long as it fails, reported as ``stuck``.
 """
 
 from __future__ import annotations
@@ -66,9 +67,11 @@ class JobStore:
                              (self.cases.clock(), job.job_id, job.lease_token)).fetchone()
         return row is not None
 
-    def fail(self, job: Job, error: str, now: datetime) -> str:
-        """Back off, or give up after MAX_ATTEMPTS. Returns the job's new state."""
-        dead = job.attempts >= MAX_ATTEMPTS
+    def fail(self, job: Job, error: str, now: datetime, *, give_up: bool = True) -> str:
+        """Back off, or give up after MAX_ATTEMPTS. Returns ``ready``, ``dead``, or ``stuck`` (past
+        MAX_ATTEMPTS but kept ``ready`` because ``give_up`` is false)."""
+        spent = job.attempts >= MAX_ATTEMPTS
+        dead = spent and give_up
         delay = BACKOFF_S[min(job.attempts, len(BACKOFF_S)) - 1]
         with self.cases.database.connection() as connection, connection.transaction():
             connection.execute(
@@ -76,7 +79,7 @@ class JobStore:
                 "finished_at = %s WHERE job_id = %s AND lease_token = %s",
                 ("dead" if dead else "ready", now + timedelta(seconds=delay), error[:500], now if dead else None,
                  job.job_id, job.lease_token))
-        return "dead" if dead else "ready"
+        return "dead" if dead else "stuck" if spent else "ready"
 
     def retry_later(self, job: Job, at: datetime) -> None:
         """Put a job back without counting an attempt (it found nothing to do yet)."""

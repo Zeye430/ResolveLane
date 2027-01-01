@@ -413,7 +413,8 @@ def request_cancel(step: "Step") -> None:
 def poll_cancel(step: "Step") -> None:
     command_id = step.context.get("cancel", {}).get("command_id")
     step.orchestrator.jobs.enqueue("order_command", {**step.job_target(), "operation": "poll_cancel",
-                                                     "command_id": command_id, "order_id": step.workflow.order_id},
+                                                     "command_id": command_id, "order_id": step.workflow.order_id,
+                                                     "requested_by": step.customer_id()},
                                    dedup_key=f"order_command:{command_id}:poll:{step.workflow.version}")
 
 

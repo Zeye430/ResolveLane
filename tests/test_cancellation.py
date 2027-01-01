@@ -253,3 +253,112 @@ def test_one_void_per_order_across_cases(store, clock):
     runner.run_until_idle()
     assert orch.workflows.workflow(other.key).state == "already_cancelled"
     assert [r.rung for r in effects.effects()] == ["void"]
+
+
+# --- review finding 7: a command whose answers are lost does not strand the workflow -------------
+
+class LosesCancelAnswers:
+    """order-sim cancels, but every answer to the cancel request itself times out."""
+
+    def __init__(self, service):
+        self.service = service
+
+    def cancel(self, *args):
+        import httpx
+
+        self.service.cancel(*args)
+        raise httpx.ReadTimeout("no answer from the order service")
+
+    def __getattr__(self, name):
+        return getattr(self.service, name)
+
+
+def test_a_cancel_whose_answer_is_lost_is_polled_and_voided(store, clock):
+    orch, sim, effects, runner, key = setup(store, clock)
+    runner.order_service = LosesCancelAnswers(runner.order_service)
+    inputs.press(orch, CUSTOMER, key, "cancel", action_id="press-1")
+    for _ in range(10):
+        runner.run_until_idle()
+        clock.advance(seconds=30)
+    runner.run_until_idle()
+    assert orch.workflows.workflow(key).state == "remedy_issued"
+    assert [r.rung for r in effects.effects()] == ["void"]
+
+
+def test_workflow_jobs_keep_retrying_instead_of_dying(store, clock):
+    """An effect that fails for longer than five attempts is retried, never left dead."""
+    orch, sim, effects, runner, key = setup(store, clock)
+    real, failures = effects.execute, []
+
+    def flaky(request):
+        if len(failures) < 7:
+            failures.append(request.request_id)
+            raise ConnectionError("wallet unreachable")
+        return real(request)
+
+    effects.execute = flaky
+    inputs.press(orch, CUSTOMER, key, "cancel", action_id="press-1")
+    for _ in range(40):
+        runner.run_until_idle()
+        clock.advance(minutes=2)
+    assert len(failures) == 7
+    assert orch.workflows.workflow(key).state == "remedy_issued"
+    assert [row["state"] for row in JobStore(store).jobs("remedy_effect")] == ["done"]
+
+
+def test_a_timer_job_that_keeps_failing_still_fires_later(store, clock, monkeypatch):
+    orch, sim, effects, runner, key = setup(store, clock)
+    real, failures = orch.fire_timer, []
+
+    def flaky(workflow_key, version):
+        if len(failures) < 6:
+            failures.append(version)
+            raise ConnectionError("database restarting")
+        return real(workflow_key, version)
+
+    monkeypatch.setattr(orch, "fire_timer", flaky)
+    clock.advance(hours=25)                                    # cancel_offered's 24 h idle timer
+    for _ in range(30):
+        runner.run_until_idle()
+        clock.advance(minutes=2)
+    assert orch.workflows.workflow(key).state == "closed"
+
+
+def test_a_cancel_that_never_reached_the_order_service_is_sent_again(store, clock):
+    """The first cancel fails to connect; the poll finds no such command and sends it again."""
+    orch, sim, effects, runner, key = setup(store, clock)
+    service, calls = runner.order_service, []
+
+    class Unreachable:
+        def cancel(self, *args):
+            import httpx
+
+            calls.append(args)
+            if len(calls) == 1:
+                raise httpx.ConnectError("connection refused")
+            return service.cancel(*args)
+
+        def __getattr__(self, name):
+            return getattr(service, name)
+
+    runner.order_service = Unreachable()
+    inputs.press(orch, CUSTOMER, key, "cancel", action_id="press-1")
+    for _ in range(5):
+        runner.run_until_idle()
+        clock.advance(seconds=30)
+    assert len(calls) == 2 and calls[0] == calls[1]               # the same command ID both times
+    assert orch.workflows.workflow(key).state == "remedy_issued"
+    assert len(sim.commands) == 1
+
+
+def test_only_jobs_nothing_waits_on_are_left_dead(store, clock):
+    jobs = JobStore(store)
+    jobs.enqueue("v1_other", {}, dedup_key="a")
+    jobs.enqueue("workflow_timer", {}, dedup_key="b")
+    states = {}
+    for _ in range(7):
+        for job in jobs.claim(clock(), limit=10):
+            states[job.kind] = jobs.fail(job, "boom", clock(), give_up=job.kind != "workflow_timer")
+        clock.advance(minutes=3)
+    assert states == {"v1_other": "dead", "workflow_timer": "stuck"}
+    assert [row["state"] for row in jobs.jobs("workflow_timer")] == ["ready"]
