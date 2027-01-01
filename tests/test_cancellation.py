@@ -371,3 +371,29 @@ def test_one_action_id_for_two_different_buttons_is_refused(store, clock):
     inputs.press(orch, CUSTOMER, key, "cancel", action_id="press-1")           # a retry is fine
     with pytest.raises(inputs.InputRefused, match="action ID"):
         inputs.press(orch, CUSTOMER, key, "done", action_id="press-1")
+
+
+def test_a_slow_job_does_not_let_another_worker_repeat_the_jobs_after_it(store, clock):
+    """Nit 17: each job's lease starts when it is taken, so jobs waiting behind slow ones are not
+    claimed under a lease that runs out before they start, and another worker does not repeat them."""
+    orch = Orchestrator(store, Ports(JobRemedies(JobStore(store))))
+    runs = []
+
+    def quick(job):                                            # the other worker's jobs take no time
+        runs.append(job.payload["n"])
+        JobStore(store).finish(job)
+
+    other = JobRunner(orch, extra={"probe": quick})
+
+    def slow(job):
+        runs.append(job.payload["n"])
+        clock.advance(seconds=20)                              # each job takes 20 s, inside a 30 s lease
+        if len(runs) == 2:
+            other.run_once()                                   # another worker looks, 40 s after the first claim
+        JobStore(store).finish(job)
+
+    first = JobRunner(orch, extra={"probe": slow})
+    for n in range(3):
+        JobStore(store).enqueue("probe", {"n": n}, dedup_key=f"probe-{n}")
+    first.run_once()
+    assert sorted(runs) == [0, 1, 2]

@@ -80,12 +80,18 @@ class JobRunner:
         return {**handlers, **self.extra}
 
     def run_once(self, limit: int = 20) -> int:
-        """Sweep due timers, then run up to ``limit`` due jobs. Returns how many ran."""
-        now = self.cases.clock()
-        self.orchestrator.sweep_timers(now)
+        """Sweep due timers, then run up to ``limit`` due jobs. Returns how many ran. Each job is
+        claimed just before it runs, so its lease starts then: jobs behind a slow one stay
+        ``ready`` for another worker instead of sitting under a lease that runs out."""
+        self.orchestrator.sweep_timers(self.cases.clock())
         handlers = self.handlers()
-        jobs = self.jobs.claim(now, kinds=tuple(handlers), limit=limit)
-        for job in jobs:
+        ran = 0
+        for _ in range(limit):
+            claimed = self.jobs.claim(self.cases.clock(), kinds=tuple(handlers), limit=1)
+            if not claimed:
+                break
+            ran += 1
+            job = claimed[0]
             try:
                 handlers[job.kind](job)
                 metrics.JOBS.labels(job.kind, "done").inc()
@@ -95,7 +101,7 @@ class JobRunner:
                 metrics.JOBS.labels(job.kind, state).inc()
                 logger.warning("job_failed kind=%s job=%s attempts=%d state=%s error=%s", job.kind, job.job_id,
                                job.attempts, state, type(error).__name__, exc_info=state in ("dead", "stuck"))
-        return len(jobs)
+        return ran
 
     def run_until_idle(self, rounds: int = 50) -> int:
         total = 0
