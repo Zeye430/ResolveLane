@@ -21,6 +21,12 @@ long enough, phase 3 queues a new summary, which is written in the background.
 A refund the agent drafts is priced again in phase 3 against the refunds approved by then,
 and recorded as a proposal for a support agent: a new refund, or a new version of the
 case's open one. The case goes to the support agents' queue.
+
+With the reason workflows (``workflows``, see resolvelane.services.workflow_turn), phase 2 also
+classifies the message and plans the workflow agent's tool calls, and phase 3 applies them. In
+phase 3, **before** anything else is decided, every stored message gets its ``input_signals``
+row and ``screen_input`` job; then the owner check runs: on a case a person has claimed, the
+message is stored, nothing is sent and nothing planned is applied.
 """
 
 import difflib
@@ -49,6 +55,7 @@ from resolvelane.refunds import (RefundInvalid, RefundProposal, Refunded, money,
                                  open_refund)
 from resolvelane.reply_agent import AgentDraft, AgentFailed, ReplyAgent, ReplyRequest
 from resolvelane.services.order_lookup import OrderLookupResult, OrderSource, lookup_order
+from resolvelane.services.workflow_turn import TurnPlan, WorkflowDesk
 
 logger = logging.getLogger("resolvelane.support")
 
@@ -135,8 +142,11 @@ def get_case(cases: CaseStore, customer_id: str, case_id: str) -> Case:
     return _owned_case(cases, customer_id, case_id)
 
 
-def _fingerprint(message: str, case_id: str | None, order_id: str | None) -> str:
-    body = json.dumps({"message": message, "case_id": case_id, "order_id": order_id}, sort_keys=True)
+def _fingerprint(message: str, case_id: str | None, order_id: str | None, reason: str | None = None) -> str:
+    fields = {"message": message, "case_id": case_id, "order_id": order_id}
+    if reason is not None:  # added in v2; receipts written before it keep their hash
+        fields["reason"] = reason
+    body = json.dumps(fields, sort_keys=True)
     return hashlib.sha256(body.encode()).hexdigest()
 
 
@@ -285,15 +295,44 @@ def _commit(cases: CaseStore, case: Case, reply: AssistantReply, customer_id: st
     return turn
 
 
+def _plan_workflows(workflows: WorkflowDesk | None, customer_id: str, case_id: str | None, message: str,
+                    reason: str | None, recognition: Recognition, history: Sequence[CaseMessage],
+                    order_hint: str | None, fingerprint: str | None) -> TurnPlan | None:
+    if workflows is None:
+        return None
+    said = [item.text for item in history if item.role is MessageRole.CUSTOMER]
+    classification = workflows.classify(message, reason, [issue.value for issue in recognition.issues], said)
+    return workflows.plan(customer_id, case_id, message, classification, order_hint, turn_id=fingerprint)
+
+
+def _accept(workflows: WorkflowDesk | None, case: Case, message: str, reason: str | None) -> None:
+    """The message's keyword signals and screening job, committed with the message (A12.0)."""
+    if workflows is not None:
+        workflows.accept(case.case_id, message, len(case.messages) - 1, reason)
+
+
+def _suppressed(cases: CaseStore, workflows: WorkflowDesk, case: Case, message: str, customer_id: str,
+                key: str | None, fingerprint: str | None, reason: str | None) -> ChatTurn:
+    """A person owns the case: store the message and its signals, send nothing, apply nothing."""
+    case.messages.append(CaseMessage(MessageRole.CUSTOMER, message, cases.clock()))
+    reply = AssistantReply("", [], True)
+    turn = _commit(cases, case, reply, customer_id, key, fingerprint)
+    _accept(workflows, case, message, reason)
+    metrics.REPLIES.labels("none", "suppressed_by_claim").inc()
+    logger.info("turn case=%s outcome=suppressed_by_claim", case.case_id)
+    return turn
+
+
 def handle_message(cases: CaseStore, orders: OrderSource, recognizer: IssueRecognizer,
                    customer_id: str, message: str, case_id: str | None = None, order_id: str | None = None,
                    reply_agent: ReplyAgent | None = None, idempotency_key: str | None = None,
-                   summaries: SummaryQueue | None = None) -> ChatTurn:
-    fingerprint = _fingerprint(message, case_id, order_id) if idempotency_key is not None else None
+                   summaries: SummaryQueue | None = None, workflows: WorkflowDesk | None = None,
+                   reason: str | None = None) -> ChatTurn:
+    fingerprint = _fingerprint(message, case_id, order_id, reason) if idempotency_key is not None else None
 
     with tracer.start_as_current_span("chat_turn") as span:
         turn = _handle_message(cases, orders, recognizer, customer_id, message, case_id, order_id, reply_agent,
-                               idempotency_key, summaries, fingerprint, span)
+                               idempotency_key, summaries, fingerprint, span, workflows, reason)
         span.set_attribute("resolvelane.case_id", turn.case_id)
         span.set_attribute("resolvelane.replayed", turn.replayed)
         span.set_attribute("resolvelane.case_status", turn.case_status.value)
@@ -303,10 +342,10 @@ def handle_message(cases: CaseStore, orders: OrderSource, recognizer: IssueRecog
 def _handle_message(cases: CaseStore, orders: OrderSource, recognizer: IssueRecognizer, customer_id: str,
                     message: str, case_id: str | None, order_id: str | None, reply_agent: ReplyAgent | None,
                     idempotency_key: str | None, summaries: SummaryQueue | None, fingerprint: str | None,
-                    span) -> ChatTurn:
+                    span, workflows: WorkflowDesk | None = None, reason: str | None = None) -> ChatTurn:
     # Phase 1: validate the request and copy what the reply needs from one consistent snapshot.
     # No lock is held afterwards.
-    state, history, summary, refunds = NEW_CASE, [], None, []
+    state, history, summary, refunds, owner = NEW_CASE, [], None, [], None
     with cases.read():
         if (replayed := _replay(cases, customer_id, idempotency_key, fingerprint)) is not None:
             return replayed
@@ -315,6 +354,7 @@ def _handle_message(cases: CaseStore, orders: OrderSource, recognizer: IssueReco
             _check_order(case, order_id)
             state, history, summary = CaseState.of(case), list(case.messages), cases.summary(case_id)
             refunds = case.refunds
+            owner = workflows.owner(case_id) if workflows is not None else None
         earlier = earlier_cases(cases, customer_id, case_id, cases.clock())
 
     # Phase 2: slow work without the lock, so other customers' messages are not blocked.
@@ -325,6 +365,8 @@ def _handle_message(cases: CaseStore, orders: OrderSource, recognizer: IssueReco
         plan = _plan(orders, customer_id, state, recognition, order_id)
         draft, fallback = _draft(reply_agent, cases, plan, customer_id, message, history, summary, earlier,
                                  refunds, state, cases.clock())
+        turn_plan = _plan_workflows(workflows, customer_id, case_id, message, reason, recognition, history,
+                                    order_id or state.order_id, idempotency_key and f"{idempotency_key}:{fingerprint}")
     seconds = time.perf_counter() - started
     metrics.RECOGNITIONS.labels(recognition.source).inc()
 
@@ -347,6 +389,9 @@ def _handle_message(cases: CaseStore, orders: OrderSource, recognizer: IssueReco
         else:
             case = _owned_case(cases, customer_id, case_id)
             _check_order(case, order_id)  # the case may have been bound meanwhile
+            if workflows is not None and not workflows.may_reply(case_id, owner[1] if owner else None):
+                return _suppressed(cases, workflows, case, message, customer_id, idempotency_key, fingerprint,
+                                   reason)
         current = CaseState.of(case)
         if current != state:
             logger.info("case_changed_during_reply case=%s; deciding the reply again", case.case_id)
@@ -367,13 +412,23 @@ def _handle_message(cases: CaseStore, orders: OrderSource, recognizer: IssueReco
         if plan.redirect:
             metrics.REPLIES.labels("rules", "none").inc()
             _record(cases, case, message, plan.reply, _trace(recognition, None, "none", None, seconds, False, meter))
-            return _commit(cases, case, plan.reply, customer_id, idempotency_key, fingerprint)
+            turn = _commit(cases, case, plan.reply, customer_id, idempotency_key, fingerprint)
+            _accept(workflows, case, message, reason)
+            return turn
 
         review_request = draft.review_request if draft else None
         proposal = draft.refund_proposal if draft and plan.order is not None else None
         reply = AssistantReply(draft.reply if draft else plan.reply.reply, plan.reply.issues,
                                plan.reply.needs_human_review or review_request is not None or proposal is not None,
                                draft.citations if draft else ())
+        if workflows is not None and turn_plan is not None:
+            if case_id is None:
+                cases.commit(case)  # the case row, before its workflows
+            outcome = workflows.commit(case.case_id, customer_id, turn_plan)
+            if outcome.reply is not None:
+                # The workflow agent ran: the reply is its workflows' state (P4 lets the model write it).
+                reply = AssistantReply(outcome.reply, reply.issues, reply.needs_human_review, ())
+                draft = None
         if draft:
             logger.info("reply case=%s source=agent rounds=%d tools=%s citations=%s skills=%s", case.case_id,
                         draft.rounds,
@@ -414,6 +469,7 @@ def _handle_message(cases: CaseStore, orders: OrderSource, recognizer: IssueReco
                         "rules" if plan.reply.needs_human_review else "agent")
 
         turn = _commit(cases, case, reply, customer_id, idempotency_key, fingerprint)
+        _accept(workflows, case, message, reason)
         summarize = summaries is not None and needs_summary(len(case.messages), cases.summary(case.case_id))
     if summarize:
         summaries.submit(case.case_id)  # after the commit, so the summary writer sees this message

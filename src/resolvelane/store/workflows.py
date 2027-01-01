@@ -277,6 +277,12 @@ class WorkflowStore:
 
     # --- the order-status projection, read side ------------------------------------------------
 
+    def orders_for_customer(self, customer_id: str) -> list[OrderStatusRow]:
+        with self.cases._connection() as db:
+            rows = db.execute("SELECT * FROM order_status WHERE customer_id = %s ORDER BY source_ts DESC",
+                              (customer_id,)).fetchall()
+        return [order_status_row(row) for row in rows]
+
     def order_status(self, order_id: str) -> OrderStatusRow | None:
         with self.cases._connection() as db:
             row = db.execute("SELECT * FROM order_status WHERE order_id = %s", (order_id,)).fetchone()
