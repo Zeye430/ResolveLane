@@ -339,10 +339,10 @@ class CaseStore:
                  payment.created_at, payment.status.value, payment.attempts, payment.next_attempt_at,
                  payment.provider_refund_id, payment.last_error, payment.completed_at))
 
-    def queue(self, status: CaseStatus, limit: int, after: tuple[str, str] | None = None) -> list[QueueEntry]:
+    def queue(self, status: CaseStatus, limit: int, after: tuple[datetime, str] | None = None) -> list[QueueEntry]:
         """Cases in a status, longest waiting first. ``after`` is the (waiting since, case ID)
-        of the last entry of the previous page; the time is a QueueEntry.position."""
-        since = datetime.fromisoformat(after[0]) if after else datetime.min.replace(tzinfo=timezone.utc)
+        of the last entry of the previous page; the time is a QueueEntry.position, parsed."""
+        since = after[0] if after else datetime.min.replace(tzinfo=timezone.utc)
         case_id = after[1] if after else ""
         with self._connection() as db:
             rows = db.execute(

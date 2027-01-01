@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -96,6 +97,13 @@ def test_queue_is_read_a_page_at_a_time(desk):
 def test_invalid_cursor_is_rejected(desk):
     assert desk.send("GET", "/api/v1/support/cases", "demo-agent-301", expect=400,
                      params={"cursor": "not-a-cursor"}).json() == {"detail": "Invalid cursor"}
+
+
+@pytest.mark.parametrize("position", ["not-a-date", "2026-01-15T18:00:00", 42])
+def test_well_formed_cursor_with_a_bad_position_is_rejected(desk, position):
+    cursor = base64.urlsafe_b64encode(json.dumps([position, "case-x"]).encode()).decode()
+    assert desk.send("GET", "/api/v1/support/cases", "demo-agent-301", expect=400,
+                     params={"cursor": cursor}).json() == {"detail": "Invalid cursor"}
 
 
 def test_desk_is_for_support_agents_only(desk):

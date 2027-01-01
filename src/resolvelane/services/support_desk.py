@@ -24,6 +24,7 @@ import hashlib
 import json
 import logging
 from dataclasses import dataclass
+from datetime import datetime
 
 from resolvelane import metrics
 from resolvelane.store import CaseStore, QueueEntry, Receipt
@@ -121,14 +122,15 @@ def _cursor(entry: QueueEntry) -> str:
     return base64.urlsafe_b64encode(json.dumps([entry.position, entry.case_id]).encode()).decode()
 
 
-def _parse_cursor(cursor: str) -> tuple[str, str]:
+def _parse_cursor(cursor: str) -> tuple[datetime, str]:
     try:
         position, case_id = json.loads(base64.urlsafe_b64decode(cursor.encode()))
+        since = datetime.fromisoformat(position)
     except (ValueError, TypeError, binascii.Error):
         raise InvalidCursor from None
-    if not isinstance(position, str) or not isinstance(case_id, str):
+    if since.tzinfo is None or not isinstance(case_id, str):  # positions are written in UTC
         raise InvalidCursor
-    return position, case_id
+    return since, case_id
 
 
 def queue(cases: CaseStore, status: CaseStatus, limit: int = 20, cursor: str | None = None) -> QueuePage:
