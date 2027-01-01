@@ -201,3 +201,26 @@ def test_a_job_whose_lease_was_taken_over_cannot_finish(store, clock):
         assert jobs.finish(job) is False
     with store.write():
         assert jobs.finish(again) is True
+
+
+def test_a_reused_form_id_cannot_bring_in_another_claims_form(store, clock):
+    """An old form's ID on a new claim: its items (burger) and its time do not count; the new
+    submission is refused (finding 13). The same form sent again is still a harmless retry."""
+    remedies = RecordingRemedies()
+    orch = orchestrator(store, remedies)
+    project(store, snapshot(packing_exceptions=[("burger", 1), ("fries", 1)]))
+    old = open_workflow(orch, new_case(store), "missing_items")
+    inputs.select_order(orch, CUSTOMER, old.key, "demo-order-2204", action_id="pick-old")
+    form_id = uuid.uuid4()
+    inputs.submit_form(orch, CUSTOMER, old.key, form_id, [("burger", 1)])
+    inputs.submit_form(orch, CUSTOMER, old.key, form_id, [("burger", 1)])      # a retry: one form, one credit
+    assert len(remedies.requests) == 1
+    clock.advance(hours=72)
+    new = open_workflow(orch, new_case(store), "missing_items")
+    inputs.select_order(orch, CUSTOMER, new.key, "demo-order-2204", action_id="pick-new")
+    with pytest.raises(inputs.InputRefused, match="form"):
+        inputs.submit_form(orch, CUSTOMER, new.key, form_id, [("fries", 1)])
+    with pytest.raises(inputs.InputRefused, match="form"):
+        inputs.submit_form(orch, CUSTOMER, old.key, form_id, [("fries", 1)])   # same claim, other items
+    assert orch.workflows.workflow(new.key).state == "collect_items"
+    assert len(remedies.requests) == 1

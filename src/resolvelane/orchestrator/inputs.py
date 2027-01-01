@@ -3,7 +3,8 @@
 Each input is checked against records before it becomes an event, in the unit of work that
 applies it: the case belongs to the customer, the workflow is live, the order is the workflow's
 order and belongs to the customer, the items were in that order. The event ID is derived from
-the input's own ID, so a retried submission or press applies once.
+the input's own ID, so a retried submission or press applies once; a form ID already used for a
+different form is refused (409).
 """
 
 from __future__ import annotations
@@ -90,7 +91,14 @@ def submit_form(orchestrator: Orchestrator, customer_id: str, key: WorkflowKey, 
                          items=tuple(sorted(seen.items())), submitted_at=now, eligible_until=eligible_until,
                          auto_eligible=delivered_at is not None and now <= eligible_until,
                          delivered_at=delivered_at, photo_key=photo_key, details=dict(details or {}))
-        orchestrator.workflows.insert_form(form)  # a retry finds it stored; the event below is then a duplicate
+        if not orchestrator.workflows.insert_form(form):
+            # A retried submission finds its form stored, and the event below is a duplicate. An
+            # ID that belongs to another claim, or to other items, is refused: the stored form's
+            # items and time would otherwise count for this one.
+            stored = orchestrator.workflows.form(form_id)
+            same = (stored.case_id, stored.reason, stored.instance, stored.order_id, tuple(stored.items))
+            if same != (key.case_id, key.reason, key.instance, workflow.order_id, form.items):
+                raise InputRefused("this form ID was already used for another form")
         return orchestrator.apply(key, Event("form_submitted", "form", event_id_for("form", form_id),
                                              {"form_id": str(form_id)}, actor=customer_id))
 

@@ -65,6 +65,9 @@ MUTATIONS = [
     ("one void per order", "orchestrator/rules.py",
      "    return any(key != step.workflow.key for key in step.orchestrator.workflows.voids_for_order("
      "step.workflow.order_id))", "    return False", FAST),
+    ("a reused form ID is refused", "orchestrator/inputs.py",
+     "            if same != (key.case_id, key.reason, key.instance, workflow.order_id, form.items):",
+     "            if False:", FAST),
     ("rule 0 needs an uncaptured hold", "orchestrator/rules.py",
      '    return bool(result) and result.get("payment", {}).get("state") == "authorized"',
      "    return bool(result)", FAST),
