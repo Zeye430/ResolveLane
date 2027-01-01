@@ -1,61 +1,206 @@
-# The API and the web interface:
+# ResolveLane locally: one of each service.
 #
-#   cp .env.example .env              # once; add a model key there to have replies written by the model
-#   docker compose up --build         # http://localhost:8080
-#   docker compose --profile monitoring up --build    # also Prometheus, at http://localhost:9090
+#   cp .env.example .env                  # once: the invented demo accounts
+#   docker compose up --build --wait      # web http://localhost:8080, Langfuse :3000, Grafana :3001, Prometheus :9090
+#   scripts/scale.sh 2                    # two API and two worker containers; scripts/scale.sh 1 goes back
+#   docker compose down -v                # stop, and delete every volume
 #
-# Without provider keys, issues are recognized by the local model and keywords and replies are
-# built by rules, so the whole workflow runs offline. Cases are kept in the `data` volume;
-# `docker compose down -v` deletes them. Ports are bound to this machine only.
+# Models are llm-sim, which answers deterministically and for free: the API never receives a real
+# provider key from here. Only RESOLVELANE_API_TOKENS and RESOLVELANE_METRICS_TOKEN are read from
+# .env (by interpolation); every other value below is a local-only default. Ports are bound to
+# this machine only.
 name: resolvelane
 
+x-app: &app
+  build: .
+  image: resolvelane-app
+  restart: unless-stopped
+  environment: &app-env
+    RESOLVELANE_ENVIRONMENT: development
+    RESOLVELANE_DATABASE_URL: postgresql://resolvelane:${RESOLVELANE_POSTGRES_PASSWORD:-resolvelane}@postgres:5432/resolvelane
+    RESOLVELANE_REDIS_URL: redis://redis:6379/0
+    RESOLVELANE_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    RESOLVELANE_LOG_FORMAT: json
+
+x-healthcheck-http: &http-health
+  test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"]
+  interval: 10s
+  timeout: 5s
+  start_period: 30s
+  retries: 5
+
 services:
-  api:
-    build: .
-    image: resolvelane-api
-    env_file: .env
+  # --- data ------------------------------------------------------------------------------
+  postgres:
+    image: postgres:17-alpine
     environment:
-      # Paths inside the image; these replace any values for the local checkout in .env.
-      RESOLVELANE_DATABASE: /app/data/resolvelane.sqlite3
+      POSTGRES_USER: resolvelane
+      POSTGRES_PASSWORD: ${RESOLVELANE_POSTGRES_PASSWORD:-resolvelane}
+      POSTGRES_DB: resolvelane
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      # Also creates the langfuse database and resolvelane_test (pytest's).
+      - ./ops/postgres/init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "127.0.0.1:${RESOLVELANE_POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U resolvelane -d resolvelane"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:8-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]  # nothing in Redis must survive (DESIGN §3.6)
+    ports:
+      - "127.0.0.1:${RESOLVELANE_REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  kafka:
+    image: apache/kafka:4.1.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,HOST://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,HOST://localhost:${RESOLVELANE_KAFKA_PORT:-9094}
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,HOST:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+    volumes:
+      - kafka:/var/lib/kafka/data
+    ports:
+      - "127.0.0.1:${RESOLVELANE_KAFKA_PORT:-9094}:9094"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null"]
+      interval: 10s
+      timeout: 15s
+      start_period: 20s
+      retries: 10
+    restart: unless-stopped
+
+  # One-shot: applies pending migrations, then exits. The API and the worker start after it.
+  migrate:
+    <<: *app
+    command: ["python", "-m", "resolvelane.store", "migrate"]
+    environment:
+      <<: *app-env
+      RESOLVELANE_SERVICE: migrate
+    healthcheck:
+      disable: true
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # --- simulators --------------------------------------------------------------------------
+  order-sim:
+    <<: *app
+    command: ["uvicorn", "resolvelane.simulator.order_service:app", "--host", "0.0.0.0", "--port", "8000"]
+    healthcheck: *http-health
+
+  payment-sim:
+    <<: *app
+    command: ["uvicorn", "resolvelane.simulator.payment_service:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      RESOLVELANE_PAYMENT_FAULTS: ${RESOLVELANE_PAYMENT_FAULTS:-}
+    healthcheck: *http-health
+
+  llm-sim:
+    <<: *app
+    command: ["uvicorn", "resolvelane.simulator.llm_sim:app", "--host", "0.0.0.0", "--port", "8000"]
+    healthcheck: *http-health
+
+  # --- our services ----------------------------------------------------------------------------
+  api:
+    <<: *app
+    environment:
+      <<: *app-env
+      RESOLVELANE_SERVICE: api
+      RESOLVELANE_API_TOKENS: ${RESOLVELANE_API_TOKENS:?copy .env.example to .env for the demo accounts}
+      # The workers send approved refunds; the API only writes them to the outbox.
+      RESOLVELANE_API_DISPATCHES_PAYMENTS: "false"
+      ANTHROPIC_API_KEY: llm-sim
+      ANTHROPIC_BASE_URL: http://llm-sim:8000
+      ANTHROPIC_MODEL: llm-sim-1
+      RESOLVELANE_MODEL_PRICES: '{"llm-sim-1": {"input": 0.0, "output": 0.0}}'
       RESOLVELANE_MODEL_CACHE_DIR: /opt/models
       RESOLVELANE_SKILLS_DIR: /app/skills
       RESOLVELANE_EVALS: /app/evals
       # The simulated courier tracking service, run inside the container over MCP stdio.
-      RESOLVELANE_MCP_CONFIG: ${RESOLVELANE_MCP_CONFIG:-mcp_servers.example.json}
+      RESOLVELANE_MCP_CONFIG: mcp_servers.example.json
+      LANGFUSE_HOST: http://langfuse-web:3000
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-pk-lf-resolvelane-local}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-sk-lf-resolvelane-local}
     volumes:
-      - data:/app/data
       # Evaluation runs saved on this machine (evals/reports is not in git), for the operator page.
       - ./evals:/app/evals:ro
-    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      llm-sim:
+        condition: service_healthy
+
+  worker:
+    <<: *app
+    command: ["python", "-m", "resolvelane.worker"]
+    environment:
+      <<: *app-env
+      RESOLVELANE_SERVICE: worker
+      RESOLVELANE_PAYMENT_SIM_URL: http://payment-sim:8000
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(time.time() - os.path.getmtime('/tmp/resolvelane-worker.heartbeat') > 30)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      payment-sim:
+        condition: service_healthy
 
   web:
     build: ./frontend
     image: resolvelane-web
     environment:
-      # Only the accounts, not the provider keys: the web server needs nothing else from .env.
+      # Only the accounts, not the provider keys: the web server needs nothing else.
       RESOLVELANE_API_TOKENS: ${RESOLVELANE_API_TOKENS:-}
       # Offers the accounts in the sign-in menu. For a local demo only: anyone who can open the
       # page can sign in as any of them.
       RESOLVELANE_DEMO_SIGN_IN: ${RESOLVELANE_DEMO_SIGN_IN:-true}
     ports:
       - "127.0.0.1:${RESOLVELANE_WEB_PORT:-8080}:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     depends_on:
       api:
         condition: service_healthy
     restart: unless-stopped
 
+  # --- traces and metrics (local only; AWS uses CloudWatch) ---------------------------------------
   prometheus:
-    profiles: [monitoring]
     image: prom/prometheus:v3.16.0
     environment:
-      RESOLVELANE_METRICS_TOKEN: ${RESOLVELANE_METRICS_TOKEN:-}
+      RESOLVELANE_METRICS_TOKEN: ${RESOLVELANE_METRICS_TOKEN:-local-dev-token-operator-501-xyz}
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
-        if [ -z "$$RESOLVELANE_METRICS_TOKEN" ]; then
-          echo "Set RESOLVELANE_METRICS_TOKEN in .env to the token of an operator account" >&2
-          exit 1
-        fi
         printf '%s' "$$RESOLVELANE_METRICS_TOKEN" > /tmp/operator-token
         exec /bin/prometheus --config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/prometheus
     volumes:
@@ -64,11 +209,164 @@ services:
       - prometheus:/prometheus
     ports:
       - "127.0.0.1:${RESOLVELANE_PROMETHEUS_PORT:-9090}:9090"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:12.3.0
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${RESOLVELANE_GRAFANA_PASSWORD:-resolvelane-local}
+      GF_AUTH_ANONYMOUS_ENABLED: "true"   # local only: anyone on this machine may view dashboards
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_USERS_DEFAULT_THEME: light
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - ./ops/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./ops/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana:/var/lib/grafana
+    ports:
+      - "127.0.0.1:${RESOLVELANE_GRAFANA_PORT:-3001}:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
     depends_on:
-      api:
+      - prometheus
+    restart: unless-stopped
+
+  # Langfuse v3: web and worker, with Postgres (its own database), Redis, ClickHouse and S3.
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8
+    user: "101:101"
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: clickhouse
+      CLICKHOUSE_PASSWORD: clickhouse
+    volumes:
+      - clickhouse:/var/lib/clickhouse
+      - clickhouse-logs:/var/log/clickhouse-server
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8123/ping || exit 1"]
+      interval: 5s
+      timeout: 5s
+      start_period: 10s
+      retries: 20
+    restart: unless-stopped
+
+  minio:
+    image: cgr.dev/chainguard/minio:latest  # minio/minio is no longer published on Docker Hub
+    command: ["server", "/data", "--address", ":9000", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: minio
+      MINIO_ROOT_PASSWORD: ${RESOLVELANE_MINIO_PASSWORD:-minio-local-secret}
+    volumes:
+      - minio:/data
+    restart: unless-stopped
+
+  # One-shot: creates Langfuse's bucket (S3 PUT with a SigV4 signature), then exits.
+  minio-init:
+    image: curlimages/curl:8.24.0
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        for attempt in $$(seq 1 60); do
+          code=$$(curl -s -o /dev/null -w '%{http_code}' --aws-sigv4 'aws:amz:auto:s3' \
+                  --user "minio:$$MINIO_PASSWORD" -X PUT http://minio:9000/langfuse)
+          case "$$code" in 200|409) echo "bucket langfuse ready ($$code)"; exit 0;; esac
+          sleep 1
+        done
+        echo "could not create the langfuse bucket" >&2; exit 1
+    environment:
+      MINIO_PASSWORD: ${RESOLVELANE_MINIO_PASSWORD:-minio-local-secret}
+    depends_on:
+      - minio
+    restart: "no"
+
+  langfuse-worker:
+    image: langfuse/langfuse-worker:3
+    environment: &langfuse-env
+      DATABASE_URL: postgresql://resolvelane:${RESOLVELANE_POSTGRES_PASSWORD:-resolvelane}@postgres:5432/langfuse
+      HOSTNAME: 0.0.0.0  # the address the servers listen on; without it only the container's IP
+      # Local-only values; change them for anything others can reach.
+      SALT: resolvelane-local-salt
+      ENCRYPTION_KEY: "0000000000000000000000000000000000000000000000000000000000000000"
+      NEXTAUTH_SECRET: resolvelane-local-nextauth-secret
+      NEXTAUTH_URL: http://localhost:${RESOLVELANE_LANGFUSE_PORT:-3000}
+      TELEMETRY_ENABLED: "false"
+      CLICKHOUSE_MIGRATION_URL: clickhouse://clickhouse:9000
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_USER: clickhouse
+      CLICKHOUSE_PASSWORD: clickhouse
+      CLICKHOUSE_CLUSTER_ENABLED: "false"
+      REDIS_CONNECTION_STRING: redis://redis:6379/1
+      LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
+      LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
+      LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: minio
+      LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${RESOLVELANE_MINIO_PASSWORD:-minio-local-secret}
+      LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://minio:9000
+      LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+      LANGFUSE_S3_EVENT_UPLOAD_PREFIX: events/
+      LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: langfuse
+      LANGFUSE_S3_MEDIA_UPLOAD_REGION: auto
+      LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID: minio
+      LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY: ${RESOLVELANE_MINIO_PASSWORD:-minio-local-secret}
+      LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://minio:9000
+      LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: "true"
+      LANGFUSE_S3_MEDIA_UPLOAD_PREFIX: media/
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3030/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      start_period: 60s
+      retries: 10
+    depends_on: &langfuse-deps
+      postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  langfuse-web:
+    image: langfuse/langfuse:3
+    environment:
+      <<: *langfuse-env
+      # The project the API's traces go to, created on first start, with the keys the API uses.
+      LANGFUSE_INIT_ORG_ID: resolvelane
+      LANGFUSE_INIT_ORG_NAME: ResolveLane
+      LANGFUSE_INIT_PROJECT_ID: resolvelane
+      LANGFUSE_INIT_PROJECT_NAME: ResolveLane
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-pk-lf-resolvelane-local}
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-sk-lf-resolvelane-local}
+      LANGFUSE_INIT_USER_EMAIL: dev@resolvelane.local
+      LANGFUSE_INIT_USER_NAME: ResolveLane developer
+      LANGFUSE_INIT_USER_PASSWORD: ${RESOLVELANE_LANGFUSE_PASSWORD:-resolvelane-local}
+    ports:
+      - "127.0.0.1:${RESOLVELANE_LANGFUSE_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/api/public/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      start_period: 90s
+      retries: 10
+    depends_on: *langfuse-deps
     restart: unless-stopped
 
 volumes:
-  data:
+  postgres:
+  kafka:
   prometheus:
+  grafana:
+  clickhouse:
+  clickhouse-logs:
+  minio:

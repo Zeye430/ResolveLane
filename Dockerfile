@@ -1,7 +1,9 @@
-# The ResolveLane API. The local embedding model is part of the image, so the container starts
-# and recognizes issues without a network connection, as the local tier is meant to.
+# ResolveLane's services: one image for the API (the default command), the worker, the migrate
+# task and the simulators (order-sim, payment-sim, llm-sim); compose.yaml picks the command.
+# The local embedding model is part of the image, so the API starts and recognizes issues
+# without a network connection, as the local tier is meant to.
 #
-#   docker compose up --build        (with the web interface; see compose.yaml)
+#   docker compose up --build --wait        (see compose.yaml)
 
 FROM python:3.14.10-slim AS build
 
@@ -30,7 +32,6 @@ ENV PYTHONUNBUFFERED=1 \
     PATH=/opt/venv/bin:$PATH \
     HF_HUB_OFFLINE=1 \
     RESOLVELANE_MODEL_CACHE_DIR=/opt/models \
-    RESOLVELANE_DATABASE=/app/data/resolvelane.sqlite3 \
     RESOLVELANE_SKILLS_DIR=/app/skills
 
 RUN useradd --create-home --uid 1000 resolvelane
@@ -42,8 +43,7 @@ COPY pyproject.toml mcp_servers.example.json ./
 COPY skills ./skills
 COPY evals ./evals
 COPY src ./src
-# Only the case database is written at run time.
-RUN mkdir data && chown resolvelane:resolvelane data
+# Nothing is written at run time: cases live in Postgres.
 USER resolvelane
 
 EXPOSE 8000
