@@ -43,15 +43,12 @@ def job_runner(cases, settings: Settings):
     """The job queue's handlers, wired to the simulators named in the settings."""
     from resolvelane.llm import load_llm_provider
     from resolvelane.orchestrator.classifier import LLMReasonTier, ReasonClassifier
-    from resolvelane.orchestrator.engine import Orchestrator
-    from resolvelane.orchestrator.ports import Ports
-    from resolvelane.orchestrator.stub_effects import HttpEffects, InMemoryEffects, JobRemedies
-    from resolvelane.services.workflow_turn import WorkflowDesk
+    from resolvelane.orchestrator.stub_effects import HttpEffects, InMemoryEffects
+    from resolvelane.services.workflow_turn import WorkflowDesk, workflow_orchestrator
     from resolvelane.simulator.order_service import HttpOrderService
-    from resolvelane.store.jobs import JobStore
     from resolvelane.worker.jobs import JobRunner
 
-    orchestrator = Orchestrator(cases, Ports(JobRemedies(JobStore(cases))))
+    orchestrator = workflow_orchestrator(cases)
     llm = load_llm_provider()
     classifier = ReasonClassifier(LLMReasonTier(llm.client, llm.model) if llm is not None else None)
     desk = WorkflowDesk(orchestrator, classifier)

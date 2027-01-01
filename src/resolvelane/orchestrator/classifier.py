@@ -31,7 +31,8 @@ REASONS = ("where_is_my_order", "late", "never_arrived", "missing_items", "wrong
 OTHER = "other"
 
 SAFETY = re.compile(r"(?i)\b(allerg\w*|anaphyla\w*|epipen|epi-pen|reaction|hives|swelling|can'?t breathe|"
-                    r"trouble breathing|hospital|food poisoning|poisoned|made me sick|got sick|choking|"
+                    r"cannot breathe|trouble breathing|hard to breathe|throat (is )?(closing|swelling|tight)\w*|"
+                    r"throwing up|vomit\w*|hospital|food poisoning|poisoned|made me sick|got sick|choking|"
                     r"unsafe|threaten\w*|harass\w*|assault\w*|attacked|drunk|dangerous(ly)?)\b")
 HUMAN = re.compile(r"(?i)\b((talk|speak|chat) (to|with) (a |an |some )?(human|person|agent|someone|representative|"
                    r"manager|real person)|real person|human agent|live agent|representative|escalate (this|to))\b")
@@ -76,12 +77,24 @@ class Signals:
     human: bool
 
 
+# Phones type curly apostrophes and quotes; the rules are written with straight ones.
+_STRAIGHTEN = str.maketrans({"\u2019": "'", "\u2018": "'", "\u02bc": "'", "\u201c": '"', "\u201d": '"'})
+# A model safety score at or above this acts like a safety keyword, whatever labels it chose.
+SAFETY_SCORE_ACTS = 0.8
+
+
+def normalise(text: str) -> str:
+    return text.translate(_STRAIGHTEN)
+
+
 def keyword_signals(text: str) -> Signals:
     """The accept transaction's keyword rules (pure code, under a millisecond; Appendix A12.0)."""
+    text = normalise(text)
     return Signals(bool(SAFETY.search(text)), bool(HUMAN.search(text)))
 
 
 def keyword_scores(text: str) -> dict[str, int]:
+    text = normalise(text)
     scores = {reason: sum(1 for pattern in patterns if pattern.search(text)) for reason, patterns in _COMPILED.items()}
     return {reason: score for reason, score in scores.items() if score}
 
@@ -137,7 +150,9 @@ class ReasonClassifier:
         else:
             reasons, source = (), "none"
         # Safety and "a person" always act, whatever the tiers said.
-        extra = tuple(reason for reason, hit in (("allergy_safety", signals.safety), ("human_request", signals.human))
+        model_safety = answer is not None and answer.safety_score >= SAFETY_SCORE_ACTS
+        extra = tuple(reason for reason, hit in (("allergy_safety", signals.safety or model_safety),
+                                                 ("human_request", signals.human))
                       if hit and reason not in reasons)
         reasons = reasons + extra
         top_two = tuple((answer.top_two if answer is not None and answer.top_two else ranked)[:2])

@@ -33,11 +33,7 @@ from resolvelane.tracing import TraceMiddleware, configure_tracing
 from resolvelane.domain.workflow import Workflow, WorkflowKey
 from resolvelane.orchestrator import inputs as workflow_inputs
 from resolvelane.orchestrator.agent import load_workflow_agent
-from resolvelane.orchestrator.engine import Orchestrator
-from resolvelane.orchestrator.ports import Ports
-from resolvelane.orchestrator.stub_effects import JobRemedies
-from resolvelane.services.workflow_turn import WorkflowDesk
-from resolvelane.store.jobs import JobStore
+from resolvelane.services.workflow_turn import WorkflowDesk, workflow_orchestrator
 from resolvelane.schemas import (CaseListView, CaseView, ChatRequest, ChatResponse, CitationView, ClaimFormRequest,
                                  CustomerOrderView, CustomerRefundView, ErrorResponse, EvalReportListView,
                                  ReasonName, SelectOrderRequest, WorkflowActionRequest, WorkflowListView,
@@ -124,9 +120,7 @@ def _proposal(body: RefundProposalRequest) -> RefundProposal:
 def _workflows(request: Request) -> WorkflowDesk:
     """The reason workflows on the application's store. Remedies go to the job queue, and the
     worker runs them (P2: the money path)."""
-    store = request.app.state.case_store
-    return WorkflowDesk(Orchestrator(store, Ports(JobRemedies(JobStore(store)))),
-                        agent=request.app.state.workflow_agent)
+    return WorkflowDesk(workflow_orchestrator(request.app.state.case_store), agent=request.app.state.workflow_agent)
 
 
 def create_app(token_registry: TokenRegistry | None = None, order_source: OrderSource | None = None,
@@ -380,8 +374,9 @@ def create_app(token_registry: TokenRegistry | None = None, order_source: OrderS
                              principal: Annotated[Principal, Depends(require_customer)],
                              request: Request) -> WorkflowView:
         items = [(item.item_id, item.quantity) for item in body.items]
+        details = body.details.model_dump(exclude_none=True) if body.details else {}
         return _workflow_input(request, case_id, reason, instance, lambda orch, key: workflow_inputs.submit_form(
-            orch, principal.subject_id, key, body.form_id, items))
+            orch, principal.subject_id, key, body.form_id, items, details=details))
 
     @app.post("/api/v1/cases/{case_id}/workflows/{reason}/{instance}/actions", response_model=WorkflowView,
               tags=["Cases"], summary="Press one of the workflow's buttons", responses=workflow_errors)

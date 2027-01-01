@@ -55,7 +55,7 @@ from resolvelane.refunds import (RefundInvalid, RefundProposal, Refunded, money,
                                  open_refund)
 from resolvelane.reply_agent import AgentDraft, AgentFailed, ReplyAgent, ReplyRequest
 from resolvelane.services.order_lookup import OrderLookupResult, OrderSource, lookup_order
-from resolvelane.services.workflow_turn import TurnPlan, WorkflowDesk
+from resolvelane.services.workflow_turn import TurnPlan, WorkflowDesk, to_review
 
 logger = logging.getLogger("resolvelane.support")
 
@@ -425,6 +425,8 @@ def _handle_message(cases: CaseStore, orders: OrderSource, recognizer: IssueReco
             if case_id is None:
                 cases.commit(case)  # the case row, before its workflows
             outcome = workflows.commit(case.case_id, customer_id, turn_plan)
+            for note in outcome.handoffs:
+                to_review(case, cases.clock(), note)
             if outcome.reply is not None:
                 # The workflow agent ran: the reply is its workflows' state (P4 lets the model write it).
                 reply = AssistantReply(outcome.reply, reply.issues, reply.needs_human_review, ())

@@ -501,6 +501,16 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** ClaimFormDetails */
+        ClaimFormDetails: {
+            /**
+             * Category
+             * @description A courier report's kind; unsafe goes to the safety team
+             */
+            category?: ("unsafe" | "rude" | "unprofessional" | "other") | null;
+            /** Note */
+            note?: string | null;
+        };
         /** ClaimFormItem */
         ClaimFormItem: {
             /** Item Id */
@@ -510,14 +520,18 @@ export interface components {
         };
         /** ClaimFormRequest */
         ClaimFormRequest: {
+            details?: components["schemas"]["ClaimFormDetails"] | null;
             /**
              * Form Id
              * Format: uuid
              * @description Chosen by the client; a retried submission with the same ID applies once
              */
             form_id: string;
-            /** Items */
-            items: components["schemas"]["ClaimFormItem"][];
+            /**
+             * Items
+             * @description The items the claim is about; forms about the whole order (late, never arrived, a courier report) have none
+             */
+            items?: components["schemas"]["ClaimFormItem"][];
         };
         /**
          * CustomerOrderView

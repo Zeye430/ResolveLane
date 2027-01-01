@@ -23,14 +23,21 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 from resolvelane.domain.workflow import Event, InputSignal, Job, Workflow
 from resolvelane.orchestrator.agent import AgentView, ToolBox, ToolCall, ToolResult, WorkflowAgent
 from resolvelane.orchestrator.classifier import Classification, ReasonClassifier, from_v1_issues, keyword_signals
 from resolvelane.orchestrator.engine import EventRefused, Orchestrator
+from resolvelane.orchestrator.ports import LoggingPager, Pager, Ports
+from resolvelane.orchestrator.stub_effects import JobRemedies
+from resolvelane.store import CaseStore
 from resolvelane.store.cases import case_key
+from resolvelane.store.jobs import JobStore
+from resolvelane.store.workflows import WorkflowStore
 
 logger = logging.getLogger("resolvelane.workflow_turn")
 
@@ -65,6 +72,63 @@ class TurnOutcome:
     workflows: tuple[Workflow, ...]
     reply: str | None                   # the state templates, when the agent ran
     applied: tuple[tuple[str, str], ...] = field(default=())   # (reason, event kind) that moved
+    handoffs: tuple[str, ...] = ()      # hand-off notes: the turn puts its case in the staff queue
+
+
+class CaseQueueHandoffs:
+    """The hand-off until P3's queue and claims (HandoffPort). Safety pages the safety team; an
+    AI-owned case becomes ``owner = queue``; the case moves to ``needs_review``, so v1's staff queue
+    shows it. Inside a chat turn (``deferring``) the turn's own copy of the case takes the status
+    change, so the turn's commit does not overwrite it."""
+
+    def __init__(self, cases: CaseStore, pager: Pager | None = None):
+        self.cases = cases
+        self.pager = pager or LoggingPager()
+        self._deferred: ContextVar[tuple[str, list[str]] | None] = ContextVar("handoffs_deferred", default=None)
+
+    def hand_off(self, key, priority: str, note: str) -> None:
+        self.cases.require_case_lock(key.case_id)
+        logger.info("handoff workflow=%s priority=%s note=%s", key, priority, note)
+        if priority == "SAFETY":
+            self.pager.page("safety", key, note)
+        workflows = WorkflowStore(self.cases)
+        owner = workflows.case_owner(key.case_id)
+        if owner is not None and owner[0] == "ai":
+            workflows.set_owner(key.case_id, "queue")
+        text = f"{priority}: {note}"
+        deferred = self._deferred.get()
+        if deferred is not None and deferred[0] == key.case_id:
+            deferred[1].append(text)
+            return
+        case = self.cases.get(key.case_id)
+        if case is not None:
+            to_review(case, self.cases.clock(), text)
+            self.cases.commit(case)
+
+    @contextmanager
+    def deferring(self, case_id: str) -> Iterator[list[str]]:
+        notes: list[str] = []
+        token = self._deferred.set((case_id, notes))
+        try:
+            yield notes
+        finally:
+            self._deferred.reset(token)
+
+
+def to_review(case, now, note: str) -> None:
+    """Put the case in front of a person (v1's queue) with the hand-off's reason."""
+    from resolvelane.domain.case import CaseStatus
+
+    if note not in case.review_notes:
+        case.review_notes.append(note)
+    if case.status is not CaseStatus.NEEDS_REVIEW:
+        case.move_to(CaseStatus.NEEDS_REVIEW, now, "assistant", None, f"Hand-off: {note}")
+
+
+def workflow_orchestrator(cases: CaseStore) -> Orchestrator:
+    """The orchestrator as the API and the worker run it in P1: remedies go to the job queue (P2
+    replaces the effect stubs) and hand-offs go to the staff queue (P3 replaces it with claims)."""
+    return Orchestrator(cases, Ports(JobRemedies(JobStore(cases)), handoffs=CaseQueueHandoffs(cases)))
 
 
 class WorkflowDesk:
@@ -134,6 +198,14 @@ class WorkflowDesk:
     def commit(self, case_id: str, customer_id: str, plan: TurnPlan, order_id: str | None = None) -> TurnOutcome:
         """Inside write(case_key(case_id)), after the case row exists."""
         self.cases.require_case_lock(case_id)
+        handoffs = self.orchestrator.ports.handoffs
+        if isinstance(handoffs, CaseQueueHandoffs):
+            with handoffs.deferring(case_id) as notes:
+                outcome = self._commit(case_id, customer_id, plan)
+            return TurnOutcome(outcome.workflows, outcome.reply, outcome.applied, tuple(notes))
+        return self._commit(case_id, customer_id, plan)
+
+    def _commit(self, case_id: str, customer_id: str, plan: TurnPlan) -> TurnOutcome:
         opened: dict[str, Workflow] = {}
         for reason in plan.reasons:
             workflow, _ = self.orchestrator.open(case_id, reason, order_id=None, actor=customer_id)

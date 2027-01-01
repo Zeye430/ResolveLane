@@ -13,7 +13,7 @@ from resolvelane.orchestrator.ports import Ports
 from resolvelane.orchestrator.stub_effects import InMemoryEffects, JobRemedies
 from resolvelane.recognition import load_recognizer
 from resolvelane.services.support_chat import handle_message
-from resolvelane.services.workflow_turn import WorkflowDesk
+from resolvelane.services.workflow_turn import WorkflowDesk, workflow_orchestrator
 from resolvelane.simulator.fixtures import ORDERS
 from resolvelane.simulator.order_source import InMemoryOrderSource
 from resolvelane.store import CaseStore
@@ -40,7 +40,7 @@ class Chat:
     def __init__(self, store, agent=None, recognizer=None):
         self.store = store
         self.effects = InMemoryEffects()
-        self.orchestrator = Orchestrator(store, Ports(JobRemedies(JobStore(store))))
+        self.orchestrator = workflow_orchestrator(store)   # as the API and the worker build it
         self.desk = WorkflowDesk(self.orchestrator, agent=agent)
         self.runner = JobRunner(self.orchestrator, effects=self.effects, screen=self.desk.screen)
         self.recognizer = recognizer or load_recognizer()
@@ -219,7 +219,7 @@ class Api:
         monkeypatch.setenv("RESOLVELANE_WORKFLOW_AGENT", "scripted")
         self.app = create_app(TokenRegistry(TOKENS), case_store=store, settings=Settings.from_env())
         self.client = TestClient(self.app)
-        self.desk = WorkflowDesk(Orchestrator(store, Ports(JobRemedies(JobStore(store)))))
+        self.desk = WorkflowDesk(workflow_orchestrator(store))
 
     def __call__(self, method, path, who="demo-customer-102", expect=200, **kwargs):
         token = next(token for token, account in TOKENS.items() if account["subject_id"] == who)
@@ -268,3 +268,64 @@ def test_buttons_and_order_selection_over_http(store, monkeypatch):
     assert api("POST", f"{base}/order", json={"order_id": "demo-order-2204"})["state"] == "collect_items"
     api("POST", f"{base}/actions", json={"action": "explode", "action_id": "a"}, expect=422)
     api("POST", "/api/v1/chat", json={"message": "hi", "reason": "refund_me"}, expect=422)
+
+
+
+# --- review finding 3: safety and requests for a person reach the staff queue -------------------
+
+def queue_ids(api):
+    return [entry["case_id"] for entry in api("GET", "/api/v1/support/cases", who="demo-agent-301")["cases"]]
+
+
+@pytest.mark.parametrize("message", ["I'm having an allergic reaction", "Let me speak with a real person"])
+def test_a_safety_report_or_a_request_for_a_person_reaches_the_staff_queue(store, monkeypatch, caplog, message):
+    api = Api(store, monkeypatch)
+    turn = api("POST", "/api/v1/chat", json={"message": message})
+    assert turn["case_status"] == "needs_review"
+    assert turn["case_id"] in queue_ids(api)
+    assert api.desk.orchestrator.workflows.case_owner(turn["case_id"])[0] == "queue"
+    if "allergic" in message:
+        assert any("page team=safety" in record.getMessage() for record in caplog.records)
+
+
+def test_a_safety_report_screened_on_a_claimed_case_still_reaches_the_queue(store):
+    """The screening job's path: the case is claimed, the turn says nothing, the safety workflow
+    the job opens still puts the case in front of a person."""
+    chat = Chat(store)
+    first = chat.send("hello")
+    chat.claim(first.case_id)
+    chat.send("I'm having an allergic reaction", first.case_id)
+    chat.runner.run_until_idle()
+    assert store.get(first.case_id).status.value == "needs_review"
+    assert chat.orchestrator.workflows.case_owner(first.case_id)[0] == "staff"   # the claim stands
+
+
+def test_an_unsafe_courier_report_over_http_goes_to_safety(store, monkeypatch):
+    fixture_order(store)
+    api = Api(store, monkeypatch)
+    turn = api("POST", "/api/v1/chat", json={"message": "the driver was rude", "reason": "courier_problem",
+                                             "order_id": "demo-order-2204"})
+    form = f"/api/v1/cases/{turn['case_id']}/workflows/courier_problem/1/form"
+    api("POST", form, json={"form_id": str(uuid.uuid4()), "items": [], "details": {"category": "bogus"}},
+        expect=422)
+    after = api("POST", form, json={"form_id": str(uuid.uuid4()), "items": [], "details": {"category": "unsafe"}})
+    assert after["state"] == "queued"
+    assert turn["case_id"] in queue_ids(api)
+
+
+@pytest.mark.parametrize("message", ["I can\u2019t breathe", "my throat is closing up",
+                                     "I'm throwing up after eating it", "I CAN'T BREATHE"])
+def test_safety_keywords_catch_what_phones_type(message):
+    from resolvelane.orchestrator.classifier import ReasonClassifier, keyword_signals
+
+    assert keyword_signals(message).safety
+    assert "allergy_safety" in ReasonClassifier().classify(message).reasons
+
+
+def test_a_high_model_safety_score_acts_even_without_the_label():
+    from resolvelane.orchestrator.classifier import ModelAnswer, ReasonClassifier
+
+    answer = ModelAnswer(("quality_damage",), ("quality_damage",), 0.97)
+    assert "allergy_safety" in ReasonClassifier().classify("the food was off", model_answer=answer).reasons
+    low = ModelAnswer(("quality_damage",), ("quality_damage",), 0.2)
+    assert "allergy_safety" not in ReasonClassifier().classify("the food was off", model_answer=low).reasons

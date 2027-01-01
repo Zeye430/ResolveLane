@@ -472,9 +472,18 @@ class ClaimFormItem(_Request):
     quantity: int = Field(ge=1, le=99)
 
 
+class ClaimFormDetails(_Request):
+    category: Literal["unsafe", "rude", "unprofessional", "other"] | None = Field(
+        default=None, description="A courier report's kind; unsafe goes to the safety team")
+    note: str | None = Field(default=None, max_length=1000)
+
+
 class ClaimFormRequest(_Request):
     form_id: uuid.UUID = Field(description="Chosen by the client; a retried submission with the same ID applies once")
-    items: list[ClaimFormItem] = Field(min_length=1, max_length=50)
+    items: list[ClaimFormItem] = Field(default_factory=list, max_length=50,
+                                       description="The items the claim is about; forms about the whole order "
+                                                   "(late, never arrived, a courier report) have none")
+    details: ClaimFormDetails | None = None
 
 
 class WorkflowActionRequest(_Request):
