@@ -399,6 +399,21 @@
       "maxItems": 50,
       "title": "Items",
       "type": "array"
+     },
+     "photo_key": {
+      "anyOf": [
+       {
+        "maxLength": 300,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._/-]+$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "The uploaded photo's storage key, for damage claims",
+      "title": "Photo Key"
      }
     },
     "required": [
@@ -1304,6 +1319,32 @@
      "cost_usd"
     ],
     "title": "ModelUsageView",
+    "type": "object"
+   },
+   "OrderChange": {
+    "properties": {
+     "kind": {
+      "enum": [
+       "address",
+       "instructions",
+       "items",
+       "courier_note"
+      ],
+      "title": "Kind",
+      "type": "string"
+     },
+     "value": {
+      "maxLength": 500,
+      "minLength": 1,
+      "title": "Value",
+      "type": "string"
+     }
+    },
+    "required": [
+     "kind",
+     "value"
+    ],
+    "title": "OrderChange",
     "type": "object"
    },
    "OrderItemView": {
@@ -2396,6 +2437,31 @@
       "minLength": 1,
       "title": "Action Id",
       "type": "string"
+     },
+     "amount_minor": {
+      "anyOf": [
+       {
+        "maximum": 100000.0,
+        "minimum": 1.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "For partial_refund: the amount asked for, which a person reviews",
+      "title": "Amount Minor"
+     },
+     "change": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/OrderChange"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "For confirm_change: the change to make"
      }
     },
     "required": [

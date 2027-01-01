@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from resolvelane.domain.case import CaseStatus, Issue, MessageRole
 from resolvelane.domain.delivery import DeliveryEventType, OrderStatus
@@ -484,9 +484,34 @@ class ClaimFormRequest(_Request):
                                        description="The items the claim is about; forms about the whole order "
                                                    "(late, never arrived, a courier report) have none")
     details: ClaimFormDetails | None = None
+    photo_key: str | None = Field(default=None, min_length=1, max_length=300, pattern=r"^[A-Za-z0-9._/-]+$",
+                                  description="The uploaded photo's storage key, for damage claims")
+
+
+class OrderChange(_Request):
+    kind: Literal["address", "instructions", "items", "courier_note"]
+    value: str = Field(min_length=1, max_length=500)
 
 
 class WorkflowActionRequest(_Request):
     action: ActionName
     action_id: str = Field(min_length=1, max_length=128, description="Chosen by the client; a retried press "
                                                                      "with the same ID applies once")
+    change: OrderChange | None = Field(default=None, description="For confirm_change: the change to make")
+    amount_minor: int | None = Field(default=None, ge=1, le=100_000,
+                                     description="For partial_refund: the amount asked for, which a person reviews")
+
+    @model_validator(mode="after")
+    def _payload_fits_the_action(self):
+        if (self.action == "confirm_change") != (self.change is not None):
+            raise ValueError("a change goes with confirm_change, and only with it")
+        if (self.action == "partial_refund") != (self.amount_minor is not None):
+            raise ValueError("an amount goes with partial_refund, and only with it")
+        return self
+
+    def payload(self) -> dict:
+        if self.change is not None:
+            return {"change": self.change.model_dump()}
+        if self.amount_minor is not None:
+            return {"amount_minor": self.amount_minor}
+        return {}

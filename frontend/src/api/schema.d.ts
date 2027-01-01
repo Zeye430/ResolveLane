@@ -532,6 +532,11 @@ export interface components {
              * @description The items the claim is about; forms about the whole order (late, never arrived, a courier report) have none
              */
             items?: components["schemas"]["ClaimFormItem"][];
+            /**
+             * Photo Key
+             * @description The uploaded photo's storage key, for damage claims
+             */
+            photo_key?: string | null;
         };
         /**
          * CustomerOrderView
@@ -939,6 +944,16 @@ export interface components {
             input_tokens: number;
             /** Output Tokens */
             output_tokens: number;
+        };
+        /** OrderChange */
+        OrderChange: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "address" | "instructions" | "items" | "courier_note";
+            /** Value */
+            value: string;
         };
         /** OrderItemView */
         OrderItemView: {
@@ -1387,6 +1402,13 @@ export interface components {
              * @description Chosen by the client; a retried press with the same ID applies once
              */
             action_id: string;
+            /**
+             * Amount Minor
+             * @description For partial_refund: the amount asked for, which a person reviews
+             */
+            amount_minor?: number | null;
+            /** @description For confirm_change: the change to make */
+            change?: components["schemas"]["OrderChange"] | null;
         };
         /** WorkflowListView */
         WorkflowListView: {

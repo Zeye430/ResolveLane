@@ -376,7 +376,7 @@ def create_app(token_registry: TokenRegistry | None = None, order_source: OrderS
         items = [(item.item_id, item.quantity) for item in body.items]
         details = body.details.model_dump(exclude_none=True) if body.details else {}
         return _workflow_input(request, case_id, reason, instance, lambda orch, key: workflow_inputs.submit_form(
-            orch, principal.subject_id, key, body.form_id, items, details=details))
+            orch, principal.subject_id, key, body.form_id, items, details=details, photo_key=body.photo_key))
 
     @app.post("/api/v1/cases/{case_id}/workflows/{reason}/{instance}/actions", response_model=WorkflowView,
               tags=["Cases"], summary="Press one of the workflow's buttons", responses=workflow_errors)
@@ -384,7 +384,7 @@ def create_app(token_registry: TokenRegistry | None = None, order_source: OrderS
                               principal: Annotated[Principal, Depends(require_customer)],
                               request: Request) -> WorkflowView:
         return _workflow_input(request, case_id, reason, instance, lambda orch, key: workflow_inputs.press(
-            orch, principal.subject_id, key, body.action, body.action_id))
+            orch, principal.subject_id, key, body.action, body.action_id, body.payload()))
 
     # --- support desk ------------------------------------------------------------------
 

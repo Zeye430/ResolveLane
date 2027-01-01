@@ -376,3 +376,56 @@ def test_with_v1_replies_a_drafted_refund_keeps_the_workflow_from_paying_automat
     chat.runner.run_until_idle()
     assert chat.orchestrator.workflows.workflow(key).state == "awaiting_approval"
     assert chat.effects.calls == []
+
+
+# --- review finding 5: every action and form works over HTTP --------------------------------------
+
+def chat_workflow(api, message, reason, order_id="demo-order-2204"):
+    turn = api("POST", "/api/v1/chat", json={"message": message, "reason": reason, "order_id": order_id})
+    return turn["case_id"], f"/api/v1/cases/{turn['case_id']}/workflows/{reason}/1"
+
+
+def test_an_address_change_over_http(store, monkeypatch):
+    from datetime import timedelta as minutes_from
+
+    from workflow_support import T0
+
+    project(store, snapshot("demo-order-2205", stage="placed", eta=T0 + minutes_from(minutes=40)))
+    api = Api(store, monkeypatch)
+    _, base = chat_workflow(api, "I need to change my address", "order_change", "demo-order-2205")
+    api("POST", f"{base}/actions", json={"action": "confirm_change", "action_id": "c0"}, expect=422)
+    after = api("POST", f"{base}/actions", json={"action": "confirm_change", "action_id": "c1",
+                                                 "change": {"kind": "address", "value": "1 New St"}})
+    assert after["state"] == "change_requested"
+
+
+def test_a_partial_refund_request_over_http_carries_its_amount(store, monkeypatch):
+    from datetime import timedelta as minutes_from
+
+    from workflow_support import T0
+
+    project(store, snapshot(eta=T0 - minutes_from(minutes=70)))
+    api = Api(store, monkeypatch)
+    case_id, base = chat_workflow(api, "my order was really late", "late")
+    api("POST", f"{base}/actions", json={"action": "partial_refund", "action_id": "p0"}, expect=422)
+    after = api("POST", f"{base}/actions", json={"action": "partial_refund", "action_id": "p1", "amount_minor": 400})
+    assert after["state"] == "awaiting_approval"
+    [workflow] = api.desk.orchestrator.workflows.workflows(case_id)
+    assert (workflow.context["proposal"]["rung"], workflow.context["proposal"]["amount_minor"]) == ("partial_refund", 400)
+
+
+def test_a_late_form_without_items_and_a_damage_photo_over_http(store, monkeypatch):
+    from datetime import timedelta as minutes_from
+
+    from workflow_support import T0
+
+    project(store, snapshot(eta=T0 - minutes_from(minutes=70)))
+    api = Api(store, monkeypatch)
+    _, base = chat_workflow(api, "my order was really late", "late")
+    assert api("POST", f"{base}/form", json={"form_id": str(uuid.uuid4())})["state"] == "remedy_pending"
+
+    case_id, base = chat_workflow(api, "the soup spilled", "quality_damage")
+    form_id = uuid.uuid4()
+    api("POST", f"{base}/form", json={"form_id": str(form_id), "items": [{"item_id": "burger", "quantity": 1}],
+                                      "photo_key": "uploads/case/photo-1.jpg"})
+    assert api.desk.orchestrator.workflows.form(form_id).photo_key == "uploads/case/photo-1.jpg"
