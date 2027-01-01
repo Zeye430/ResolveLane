@@ -88,6 +88,13 @@ class WorkflowStore:
             return db.execute("SELECT * FROM workflow_events WHERE case_id = %s AND reason = %s AND instance = %s "
                               "ORDER BY received_at, event_id", (key.case_id, key.reason, key.instance)).fetchall()
 
+    def event_kind(self, key: WorkflowKey, event_id: uuid.UUID) -> str | None:
+        """The kind of an event already applied to the workflow under this ID, if any."""
+        with self.cases._connection() as db:
+            row = db.execute("SELECT kind FROM workflow_events WHERE case_id = %s AND reason = %s AND instance = %s "
+                             "AND event_id = %s", (key.case_id, key.reason, key.instance, event_id)).fetchone()
+        return row["kind"] if row else None
+
     def ignored_events(self, key: WorkflowKey) -> list[dict]:
         with self.cases._connection() as db:
             return db.execute("SELECT * FROM workflow_ignored_events WHERE case_id = %s AND reason = %s "

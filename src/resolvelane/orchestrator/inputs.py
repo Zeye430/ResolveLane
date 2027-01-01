@@ -110,8 +110,12 @@ def press(orchestrator: Orchestrator, customer_id: str, key: WorkflowKey, action
         raise InputRefused(f"unknown action {action!r}")
     with orchestrator.cases.write(case_key(key.case_id)):
         _live_workflow(orchestrator, customer_id, key)
-        return orchestrator.apply(key, Event(ACTIONS[action], "customer_action",
-                                             event_id_for("action", key.case_id, action_id),
+        event_id = event_id_for("action", key.case_id, action_id)
+        earlier = orchestrator.workflows.event_kind(key, event_id)
+        if earlier is not None and earlier != ACTIONS[action]:
+            # A retry presses the same button; another button under the same ID is a client bug.
+            raise InputRefused("this action ID was already used for another action")
+        return orchestrator.apply(key, Event(ACTIONS[action], "customer_action", event_id,
                                              dict(payload or {}), actor=customer_id))
 
 

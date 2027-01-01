@@ -362,3 +362,12 @@ def test_only_jobs_nothing_waits_on_are_left_dead(store, clock):
         clock.advance(minutes=3)
     assert states == {"v1_other": "dead", "workflow_timer": "stuck"}
     assert [row["state"] for row in jobs.jobs("workflow_timer")] == ["ready"]
+
+
+def test_one_action_id_for_two_different_buttons_is_refused(store, clock):
+    """Nit 20: the second button is refused (409), not silently taken for a retry of the first."""
+    orch, sim, effects, runner, key = setup(store, clock)
+    inputs.press(orch, CUSTOMER, key, "cancel", action_id="press-1")
+    inputs.press(orch, CUSTOMER, key, "cancel", action_id="press-1")           # a retry is fine
+    with pytest.raises(inputs.InputRefused, match="action ID"):
+        inputs.press(orch, CUSTOMER, key, "done", action_id="press-1")
