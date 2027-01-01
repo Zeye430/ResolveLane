@@ -33,7 +33,7 @@ from resolvelane.domain.case import (Case, CaseMessage, CaseStatus, CaseSummary,
 from resolvelane.domain.knowledge import Citation
 from resolvelane.domain.refund import Payment, PaymentStatus, Refund, RefundLine, RefundStatus, RefundVersion
 from resolvelane.settings import Settings
-from resolvelane.store.db import Database
+from resolvelane.store.db import Database, StoreBusy
 from resolvelane.store.migrate import check_schema
 
 logger = logging.getLogger("resolvelane.case_store")
@@ -147,14 +147,19 @@ class CaseStore:
             self._lock(current, keys)
             yield
             return
-        with self.database.connection() as connection, connection.transaction():
-            unit = _Unit(connection, writes=True)
-            token = self._unit.set(unit)
-            try:
-                self._lock(unit, keys)
-                yield
-            finally:
-                self._unit.reset(token)
+        try:
+            with self.database.connection() as connection, connection.transaction():
+                # Every lock wait in the unit (these keys, lock() later, row locks) is bounded.
+                connection.execute(f"SET LOCAL lock_timeout = '{int(self.database.lock_timeout_s * 1000)}ms'")
+                unit = _Unit(connection, writes=True)
+                token = self._unit.set(unit)
+                try:
+                    self._lock(unit, keys)
+                    yield
+                finally:
+                    self._unit.reset(token)
+        except psycopg.errors.LockNotAvailable as error:
+            raise StoreBusy("another request is changing this case; retry shortly") from error
 
     @contextmanager
     def read(self) -> Iterator[None]:

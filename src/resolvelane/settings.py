@@ -42,6 +42,11 @@ class Settings(BaseModel):
     # A migration waits at most this long for a lock (the migration advisory lock or a table lock
     # held by a long transaction), then fails instead of queuing (Appendix C7.4).
     migration_lock_timeout_s: float = Field(default=30.0, gt=0)
+    # A unit of work waits at most this long for a case, receipt or order lock, then gives up
+    # (503 with Retry-After), so waiters cannot hold every pooled connection.
+    database_lock_timeout_s: float = Field(default=5.0, gt=0)
+    # The server ends a pooled session that idles this long inside a transaction, releasing its locks.
+    database_idle_in_transaction_timeout_s: float = Field(default=60.0, gt=0)
 
     redis_url: str = "redis://localhost:6379/0"
     kafka_bootstrap_servers: str = "localhost:9092"
@@ -88,6 +93,8 @@ class Settings(BaseModel):
             "database_pool_max": "RESOLVELANE_DATABASE_POOL_MAX",
             "database_connect_timeout_s": "RESOLVELANE_DATABASE_CONNECT_TIMEOUT_S",
             "migration_lock_timeout_s": "RESOLVELANE_MIGRATION_LOCK_TIMEOUT_S",
+            "database_lock_timeout_s": "RESOLVELANE_DATABASE_LOCK_TIMEOUT_S",
+            "database_idle_in_transaction_timeout_s": "RESOLVELANE_DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_S",
             "redis_url": "RESOLVELANE_REDIS_URL",
             "kafka_bootstrap_servers": "RESOLVELANE_KAFKA_BOOTSTRAP_SERVERS",
             "payment_sim_url": "RESOLVELANE_PAYMENT_SIM_URL",

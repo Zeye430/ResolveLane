@@ -287,6 +287,8 @@ Settings are read from environment variables; `.env.example` documents each one.
 | `RESOLVELANE_EMBEDDING_THRESHOLD`, `_MARGIN` and `RESOLVELANE_LOCAL_EMBEDDING_THRESHOLD`, `_MARGIN` | Thresholds for a model without calibrated ones |
 | `RESOLVELANE_DATABASE_URL` | Postgres database, `postgresql://` only |
 | `RESOLVELANE_DATABASE_SCRATCH` | `true` gives each process a private schema, dropped at exit; tests use it |
+| `RESOLVELANE_DATABASE_LOCK_TIMEOUT_S` | How long a write waits for a busy case, 5 seconds by default; then `503` with `Retry-After` |
+| `RESOLVELANE_DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_S` | The server ends a session left idle inside a transaction after this long, 60 seconds by default |
 | `RESOLVELANE_TEST_DATABASE_URL` | The database pytest uses, `resolvelane_test` on localhost by default |
 | `RESOLVELANE_LOG_FORMAT` | `json` (default) writes one JSON object per line with the trace ID; `text` is for reading |
 | `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | Where spans are sent; without them tracing is off |

@@ -28,7 +28,7 @@ from resolvelane.domain.refund import PaymentStatus, RefundStatus
 from resolvelane.evaluation.reports import REGRESSION_TOLERANCE, REPORT_ID, ReportStore, load_report_store
 from resolvelane.refunds import RefundInvalid, RefundProposal, payment_state
 from resolvelane.settings import Settings
-from resolvelane.store import CaseStore, load_case_store
+from resolvelane.store import CaseStore, StoreBusy, load_case_store
 from resolvelane.tracing import TraceMiddleware, configure_tracing
 from resolvelane.schemas import (CaseListView, CaseView, ChatRequest, ChatResponse, CitationView, CustomerOrderView,
                                  CustomerRefundView, ErrorResponse, EvalReportListView,
@@ -154,6 +154,14 @@ def create_app(token_registry: TokenRegistry | None = None, order_source: OrderS
     app.state.payments = (load_payment_dispatcher(app.state.case_store, app.state.payment_provider)
                           if settings.api_dispatches_payments else None)
     app.state.evaluation_reports = evaluation_reports if evaluation_reports is not None else load_report_store()
+
+    @app.exception_handler(StoreBusy)
+    async def store_busy(request: Request, error: StoreBusy) -> JSONResponse:
+        # A lock or connection was not free in time; nothing was written, so a retry is safe.
+        logger.warning("store_busy route=%s error=%s", getattr(request.scope.get("route"), "path", "unmatched"),
+                       error)
+        return JSONResponse({"detail": "This case is busy; retry shortly"}, status_code=503,
+                            headers={"Retry-After": str(StoreBusy.retry_after_s)})
 
     @app.middleware("http")
     async def refuse_nul_in_paths(request: Request, call_next):

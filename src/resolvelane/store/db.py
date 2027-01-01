@@ -17,12 +17,12 @@ import threading
 import time
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 
 import psycopg
 from psycopg import sql
 from psycopg.rows import dict_row
-from psycopg_pool import ConnectionPool
+from psycopg_pool import ConnectionPool, PoolTimeout
 
 from resolvelane.settings import Settings
 
@@ -32,14 +32,25 @@ SCRATCH_PREFIX = "scratch_"
 # Scratch schemas left behind by a process that died are dropped after this long.
 SCRATCH_MAX_AGE_S = 3600
 
+DEFAULT_LOCK_TIMEOUT_S = 5.0
+DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_S = 60.0
+
 _scratch_lock = threading.Lock()
 _open_scratch: list["Database"] = []
 
 
-def _options(schema: str | None) -> str:
+class StoreBusy(Exception):
+    """A lock or a pooled connection was not free in time; the caller may retry shortly."""
+
+    retry_after_s = 1
+
+
+def _options(schema: str | None, idle_in_transaction_timeout_s: float | None = None) -> str:
     options = "-c TimeZone=UTC"
     if schema is not None:
         options += f" -c search_path={schema}"
+    if idle_in_transaction_timeout_s is not None:
+        options += f" -c idle_in_transaction_session_timeout={int(idle_in_transaction_timeout_s * 1000)}"
     return options
 
 
@@ -47,29 +58,37 @@ class Database:
     """A connection pool for one database (and, for scratch stores, one schema in it)."""
 
     def __init__(self, url: str, *, schema: str | None = None, pool_min: int = 1, pool_max: int = 10,
-                 connect_timeout_s: float = 10.0, owns_schema: bool = False):
+                 connect_timeout_s: float = 10.0, owns_schema: bool = False,
+                 lock_timeout_s: float = DEFAULT_LOCK_TIMEOUT_S,
+                 idle_in_transaction_timeout_s: float = DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_S):
         self.url = url
         self.schema = schema
         self.connect_timeout_s = connect_timeout_s
+        self.lock_timeout_s = lock_timeout_s  # applied by CaseStore.write() to its transaction
         self.owns_schema = owns_schema
         # Names this pool's sessions in pg_stat_activity, e.g. to check none idles in a transaction.
         self.application_name = f"resolvelane:{schema or 'public'}"[:63]
         self._closed = False
         self._pool = ConnectionPool(url, min_size=pool_min, max_size=max(pool_min, pool_max), open=True,
                                     timeout=connect_timeout_s, name=f"resolvelane-{schema or 'public'}",
-                                    kwargs={"options": _options(schema), "row_factory": dict_row,
+                                    kwargs={"options": _options(schema, idle_in_transaction_timeout_s),
+                                            "row_factory": dict_row,
                                             "autocommit": True, "connect_timeout": int(connect_timeout_s),
                                             "application_name": self.application_name})
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "Database":
+        timeouts = {"connect_timeout_s": settings.database_connect_timeout_s,
+                    "lock_timeout_s": settings.database_lock_timeout_s,
+                    "idle_in_transaction_timeout_s": settings.database_idle_in_transaction_timeout_s}
         if settings.database_scratch:
-            return cls.scratch(settings.database_url, connect_timeout_s=settings.database_connect_timeout_s)
+            return cls.scratch(settings.database_url, **timeouts)
         return cls(settings.database_url, pool_min=settings.database_pool_min,
-                   pool_max=settings.database_pool_max, connect_timeout_s=settings.database_connect_timeout_s)
+                   pool_max=settings.database_pool_max, **timeouts)
 
     @classmethod
-    def scratch(cls, url: str, *, connect_timeout_s: float = 10.0) -> "Database":
+    def scratch(cls, url: str, *, connect_timeout_s: float = 10.0, lock_timeout_s: float = DEFAULT_LOCK_TIMEOUT_S,
+                idle_in_transaction_timeout_s: float = DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_S) -> "Database":
         """A new schema with the current schema applied, dropped when the database is closed."""
         from resolvelane.store.migrate import migrate  # migrate imports this module
 
@@ -77,7 +96,8 @@ class Database:
         with psycopg.connect(url, autocommit=True, connect_timeout=int(connect_timeout_s)) as connection:
             connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
         database = cls(url, schema=schema, pool_min=0, pool_max=6, connect_timeout_s=connect_timeout_s,
-                       owns_schema=True)
+                       owns_schema=True, lock_timeout_s=lock_timeout_s,
+                       idle_in_transaction_timeout_s=idle_in_transaction_timeout_s)
         with _scratch_lock:
             _open_scratch.append(database)
         try:
@@ -90,7 +110,11 @@ class Database:
     @contextmanager
     def connection(self) -> Iterator[psycopg.Connection]:
         """A pooled connection in autocommit mode; open a transaction on it for any work."""
-        with self._pool.connection() as connection:
+        with ExitStack() as stack:
+            try:
+                connection = stack.enter_context(self._pool.connection())
+            except PoolTimeout as error:
+                raise StoreBusy("no database connection was free in time") from error
             yield connection
 
     def connect(self) -> psycopg.Connection:
