@@ -233,6 +233,13 @@ class WorkflowStore:
                              (qty, order_id, item_id, qty)).fetchone()
         return row is not None
 
+    def release_packing_exception(self, case_id: str, order_id: str, item_id: str, qty: int) -> None:
+        """Give back what an automatic decision consumed, when its effect was refused."""
+        self.cases.require_case_lock(case_id)
+        with self.cases._connection(writes=True) as db:
+            db.execute("UPDATE packing_exceptions SET consumed_qty = greatest(consumed_qty - %s, 0) "
+                       "WHERE order_id = %s AND item_id = %s", (qty, order_id, item_id))
+
     def record_packing_exception(self, order_id: str, item_id: str, short_qty: int) -> None:
         """From the packing system's record in an order snapshot. A changed shortage is a new version;
         what an automatic decision already consumed stays consumed."""

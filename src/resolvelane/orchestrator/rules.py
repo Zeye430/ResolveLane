@@ -35,6 +35,10 @@ CANCEL_WAIT = timedelta(minutes=10)
 CANCEL_POLL_FOR = timedelta(hours=24)    # after the hand-off, a late answer is still looked for
 STAGE_ORDER = ("placed", "accepted", "picked_up", "delivered")
 
+class RemedyInvalid(Exception):
+    """A remedy that must not be issued (nothing to pay); the transition is refused and rolled back."""
+
+
 GUARDS: dict[str, Callable[["Step"], bool]] = {}
 EFFECTS: dict[str, Callable[["Step"], None]] = {}
 ACTIONS: dict[str, Callable[["Step"], None]] = {}
@@ -262,9 +266,12 @@ def _request(step: "Step", rung: str, amount_minor: int, decided_by: str, tier: 
 
 
 def _issue(step: "Step", request: RemedyRequest) -> None:
+    if request.amount_minor <= 0:
+        raise RemedyInvalid(f"a {request.rung} of {request.amount_minor} is not a remedy")
     step.context["remedy"] = {"request_id": request.request_id, "rung": request.rung,
                               "amount_minor": request.amount_minor, "currency": request.currency,
-                              "decided_by": request.decided_by, "tier": request.tier, "state": "effect_pending"}
+                              "decided_by": request.decided_by, "tier": request.tier, "state": "effect_pending",
+                              "items": [list(item) for item in request.items]}
     if request.tier == "AUTO" and request.rung != "void":
         step.context["auto_decision"] = True
     step.orchestrator.ports.remedies.issue(request)
@@ -308,6 +315,21 @@ def issue_void(step: "Step") -> None:
 @effect
 def queue_for_approval(step: "Step") -> None:
     proposal = step.proposal()
+    step.context["proposal"] = proposal
+    step.orchestrator.ports.approvals.queue(step.workflow.key, proposal)
+
+
+@effect
+def queue_refused_remedy(step: "Step") -> None:
+    """The wallet or payment service refused the effect: give back what the automatic decision
+    consumed (A16.2) and ask a person to decide on the same rung and amount."""
+    remedy = dict(step.context.get("remedy") or {})
+    if remedy.get("decided_by") == "system:auto":
+        for item_id, qty, _value in remedy.get("items") or ():
+            step.orchestrator.workflows.release_packing_exception(step.workflow.case_id, step.workflow.order_id,
+                                                                  item_id, qty)
+    proposal = {**step.proposal(), **{key: remedy[key] for key in ("rung", "amount_minor") if key in remedy},
+                "refused_request_id": remedy.get("request_id")}
     step.context["proposal"] = proposal
     step.orchestrator.ports.approvals.queue(step.workflow.key, proposal)
 

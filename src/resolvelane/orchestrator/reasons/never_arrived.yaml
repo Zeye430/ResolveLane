@@ -23,7 +23,7 @@ workflow:
     - {from: awaiting_approval, on: approved, to: remedy_pending, effect: issue_remedy}
     - {from: awaiting_approval, on: rejected, to: explained}
     - {from: remedy_pending, on: effect_confirmed, to: remedy_issued}
-    - {from: remedy_pending, on: effect_refused, to: awaiting_approval}
+    - {from: remedy_pending, on: effect_refused, to: awaiting_approval, effect: queue_refused_remedy}
     - {from: identify_order, on: idle_timeout, to: closed}
     - {from: form_requested, on: form_timeout, to: closed, effect: close_unresolved}
     - {from: [remedy_issued, explained], on: customer_done, to: closed}

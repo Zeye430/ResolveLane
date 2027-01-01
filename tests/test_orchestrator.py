@@ -8,6 +8,7 @@ import pytest
 
 from resolvelane.domain.workflow import Event, WorkflowKey, event_id_for
 from resolvelane.orchestrator import inputs
+from resolvelane.orchestrator.rules import RemedyInvalid
 from resolvelane.orchestrator.engine import CaseHasOpenCommand, EventRefused
 from resolvelane.store import CaseStore
 from resolvelane.store.cases import case_key
@@ -272,3 +273,48 @@ def test_key_is_sorted_reason_then_instance(store):
         open_workflow(orch, case_id, reason)
     assert [w.reason for w in orch.workflows.workflows(case_id)] == ["account", "late", "missing_items"]
     assert WorkflowKey(case_id, "late", 1) in [w.key for w in orch.workflows.workflows(case_id)]
+
+
+# --- review finding 4: a refused effect goes back to a person with the real amount -------------
+
+def refused_auto_credit(store):
+    remedies = RecordingRemedies()
+    orch = orchestrator(store, remedies)
+    project(store, snapshot(packing_exceptions=[("burger", 1)]))
+    key = identified(orch, new_case(store), "missing_items").key
+    inputs.submit_form(orch, CUSTOMER, key, uuid.uuid4(), [("burger", 1)])
+    request = orch.workflows.workflow(key).context["remedy"]["request_id"]
+    inputs.command_result(orch, key, "effect_refused", request, "rejected")
+    return orch, remedies, key
+
+
+def test_a_refused_automatic_credit_asks_a_person_for_the_same_credit(store):
+    orch, remedies, key = refused_auto_credit(store)
+    after = orch.workflows.workflow(key)
+    assert after.state == "awaiting_approval"
+    assert (after.context["proposal"]["rung"], after.context["proposal"]["amount_minor"]) == ("credit", 650)
+    inputs.decide(orch, key, "demo-agent-301", True, decision_id="approve-1")
+    assert orch.workflows.workflow(key).state == "remedy_pending"
+    assert [(r.rung, r.amount_minor, r.tier) for r in remedies.requests] == [("credit", 650, "AUTO"),
+                                                                               ("credit", 650, "SINGLE")]
+
+
+def test_a_refused_automatic_credit_gives_the_packing_exception_back(store):
+    orch, remedies, key = refused_auto_credit(store)
+    [shortage] = orch.workflows.packing_exceptions("demo-order-2204")
+    assert shortage.open_qty == 1
+
+
+def test_a_remedy_of_nothing_is_never_issued(store):
+    """An approval with no amount must not turn into a $0 credit that the customer is told about."""
+    remedies = RecordingRemedies()
+    orch = orchestrator(store, remedies)
+    project(store, snapshot())
+    key = identified(orch, new_case(store), "wrong_items").key
+    with store.write(case_key(key.case_id)):
+        workflow = orch.workflows.workflow(key, lock=True)
+        orch.workflows.update_workflow(workflow.with_(state="awaiting_approval", context={}))
+    with pytest.raises(RemedyInvalid):
+        inputs.decide(orch, key, "demo-agent-301", True, decision_id="approve-0")
+    assert orch.workflows.workflow(key).state == "awaiting_approval"
+    assert remedies.requests == []

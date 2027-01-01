@@ -46,7 +46,7 @@ workflow:
     - {from: awaiting_approval, on: approved, to: remedy_pending, effect: issue_remedy}
     - {from: awaiting_approval, on: rejected, to: explained}
     - {from: remedy_pending, on: effect_confirmed, to: remedy_issued}
-    - {from: remedy_pending, on: effect_refused, to: awaiting_approval}
+    - {from: remedy_pending, on: effect_refused, to: awaiting_approval, effect: queue_refused_remedy}
     - {from: [cancel_offered, cancel_requested, cancel_pending, cancel_timed_out, cancel_unanswered], on: cancelled_by_platform, to: cancelled}
     - {from: [identify_order, cancel_offered, remedy_issued, explained, already_cancelled], on: idle_timeout, to: closed}
     - {from: [remedy_issued, explained, already_cancelled], on: customer_done, to: closed}
