@@ -29,7 +29,7 @@ import os
 import threading
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Protocol
@@ -153,17 +153,22 @@ def _record(cases: CaseStore, claim: _Claim, result: ProviderRefund | None, erro
         return payment.status
 
 
-def send_due(cases: CaseStore, provider: PaymentProvider, limit: int = 20) -> int:
-    """Attempt every payment that is due; returns how many were attempted."""
+def send_due(cases: CaseStore, provider: PaymentProvider, limit: int = 20,
+             stop: threading.Event | None = None, after_each: Callable[[], None] | None = None) -> int:
+    """Attempt every payment that is due; returns how many were attempted. ``stop`` is checked
+    before each payment and ``after_each`` runs after each one (the worker's heartbeat)."""
     attempted = 0
     for case_id, payment_id in cases.due_payments(cases.clock(), limit):
+        if stop is not None and stop.is_set():
+            break
         with trace_context():  # each attempt's log lines share a trace ID
             claim = _claim(cases, case_id, payment_id)
-            if claim is None:
-                continue
-            result, error = _ask(provider, claim)
-            _record(cases, claim, result, error)
-        attempted += 1
+            if claim is not None:
+                result, error = _ask(provider, claim)
+                _record(cases, claim, result, error)
+                attempted += 1
+        if after_each is not None:
+            after_each()
     return attempted
 
 

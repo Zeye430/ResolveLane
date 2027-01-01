@@ -1,6 +1,7 @@
 """The simulators compose runs (llm-sim, payment-sim, order-sim) and the worker process."""
 
 import threading
+import time
 
 import anthropic
 import pytest
@@ -18,7 +19,7 @@ from resolvelane.settings import Settings
 from resolvelane.simulator import llm_sim, order_service, payment_service
 from resolvelane.simulator.fixtures import ORDERS, POLICIES
 from resolvelane.simulator.order_source import InMemoryOrderSource
-from resolvelane.simulator.payment_provider import ProviderKeyMismatch, ProviderTimeout
+from resolvelane.simulator.payment_provider import ProviderKeyMismatch, ProviderTimeout, SimulatedPaymentProvider
 from resolvelane.recognition import CascadeRecognizer, Rung
 from resolvelane.reply_agent import ReplyAgent
 from resolvelane.store import CaseStore
@@ -108,3 +109,37 @@ def test_the_worker_sends_due_payments_and_beats(scratch_database, reopen, tmp_p
     thread.join(5)
     assert store.get(case.case_id).refunds[0].payment.status.value == "succeeded"
     assert heartbeat.exists() and not thread.is_alive()
+
+
+def test_the_worker_beats_after_each_payment_and_stops_between_them(scratch_database, reopen, tmp_path,
+                                                                     monkeypatch):
+    """A slow provider must not make a working worker look dead, and a stop request is honoured
+    between two payments of a pass rather than after all of them."""
+    store = CaseStore(scratch_database)
+    for item in ("item-1", "item-1", "item-2"):  # three refunds within the order's caps
+        case = store.new_case("demo-customer-101")
+        case.order_id = "demo-order-1001"
+        store.commit(case)
+        refund = support_desk.propose_refund(store, ORDERS_SOURCE, "demo-agent-301", case.case_id,
+                                             RefundProposal(((item, 1),), False, "Missing"))
+        support_desk.approve_refund(store, ORDERS_SOURCE, "demo-agent-302", refund.refund_id, 1)
+    stop, heartbeat = threading.Event(), tmp_path / "heartbeat"
+    beats_seen = []
+
+    class SlowProvider(SimulatedPaymentProvider):
+        def create_refund(self, *args):
+            beats_seen.append(heartbeat.stat().st_mtime_ns if heartbeat.exists() else None)
+            time.sleep(0.02)
+            made = super().create_refund(*args)
+            if self.create_calls == 2:
+                stop.set()  # SIGTERM arrives while the second payment is being sent
+            return made
+
+    provider = SlowProvider()
+    monkeypatch.setattr("resolvelane.worker.__main__.load_payment_provider", lambda: provider)
+    monkeypatch.setattr("resolvelane.worker.__main__.load_case_store",
+                        lambda settings: CaseStore(reopen(scratch_database)))
+    run_worker(stop, Settings(database_url=scratch_database.url, service="worker"), heartbeat)
+
+    assert provider.create_calls == 2  # the third payment is left for the next worker
+    assert None not in beats_seen and beats_seen[1] > beats_seen[0]

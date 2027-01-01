@@ -7,8 +7,10 @@ of work holding the case's lock and moves its next attempt 60 s ahead before cal
 provider, so two workers never send the same payment at the same time, and a worker that dies
 mid-payment leaves a claim that expires and is reconciled with the provider first.
 
-Liveness: the worker touches a heartbeat file after every pass; the container's health check
-fails when it is older than 30 s.
+Liveness: the worker touches a heartbeat file when it starts, after every payment and after every
+pass; the container's health check fails when it is older than 30 s. A payment takes at most about
+10 s (a lookup and a send, 5 s each), so a slow provider does not make a working worker look dead.
+A stop request (SIGTERM) is honoured between payments.
 """
 
 from __future__ import annotations
@@ -42,10 +44,11 @@ def run(stop: threading.Event, settings: Settings, heartbeat: Path = HEARTBEAT) 
     logger.info("worker_started payments=%s provider=%s", "paused" if paused else "on",
                 settings.payment_sim_url or "in-process")
     try:
+        heartbeat.touch()
         while not stop.is_set():
             if not paused:
                 try:
-                    send_due(cases, provider)
+                    send_due(cases, provider, stop=stop, after_each=heartbeat.touch)
                 except Exception:
                     logger.exception("payment_dispatch_failed")
             heartbeat.touch()
