@@ -382,3 +382,23 @@ def test_a_failed_dlq_write_reads_the_bad_event_again(store, kafka_bootstrap, ka
     assert [message.value() for message in read_all(kafka_bootstrap, kafka_topics[1])] == [poison]
     assert committed(consumer, kafka_topics[0]) == 2
     consumer.close()
+
+
+def test_the_offset_is_committed_only_after_the_projection_commits(store, kafka_bootstrap, kafka_topics,
+                                                                    monkeypatch):
+    """Review finding 16: committing the offset first would lose the event on a crash between the
+    two. At the moment of each offset commit, the event's projection row is already stored."""
+    produce(kafka_bootstrap, kafka_topics[0], snapshot(seq=1, stage="placed"), snapshot(seq=2, stage="accepted"))
+    consumer = consumer_for(store, kafka_bootstrap, kafka_topics)
+    seen = []
+    real_commit = consumer._commit
+
+    def commit(message):
+        row = OrderStatusStore(store).get(ORDER)
+        seen.append((message.offset(), row.seq if row else None))
+        real_commit(message)
+
+    monkeypatch.setattr(consumer, "_commit", commit)
+    assert drain(consumer, 2) == ["projected", "projected"]
+    assert seen == [(0, 1), (1, 2)]
+    consumer.close()

@@ -1,0 +1,100 @@
+"""Remove each money and ordering guard in turn and check that a test fails (review finding 16).
+
+    .venv/bin/python scripts/mutation_check.py [name ...]
+
+Each mutation edits one line of the source, runs the tests that should catch it, and puts the
+line back. A mutation that leaves the tests green is a guard nobody would miss: the script
+prints it and exits non-zero. Needs the test database (and Kafka for the offset mutation).
+"""
+
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / "src" / "resolvelane"
+FAST = ["tests/test_money_guards.py", "tests/test_orchestrator.py", "tests/test_cancellation.py",
+        "tests/test_workflow_turn.py", "tests/test_reason_paths.py"]
+
+# (name, file, the guard as written, the guard removed, tests)
+MUTATIONS = [
+    ("packing exception required", "orchestrator/rules.py",
+     "if not form.items or any(shortages.get(item_id, 0) < qty for item_id, qty in form.items):",
+     "if not form.items:", FAST),
+    ("48-hour window", "orchestrator/rules.py",
+     "if form is None or order is None or not form.auto_eligible or form.submitted_at > form.eligible_until:",
+     "if form is None or order is None:", FAST),
+    ("one automatic decision per order", "orchestrator/rules.py",
+     "    return not step.orchestrator.auto_decision_exists(step.workflow.order_id, exclude=step.workflow.key)",
+     "    return True", FAST),
+    ("the order lock for automatic decisions", "orchestrator/rules.py",
+     "        step.orchestrator.cases.lock(order_key(step.workflow.order_id))\n"
+     "    if step.orchestrator.workflows.v1_refunds_for_order",
+     "        pass\n    if step.orchestrator.workflows.v1_refunds_for_order", ["tests/test_money_guards.py"]),
+    ("low and medium bands only", "orchestrator/rules.py",
+     'if band not in ("low", "medium") or limit is None or', "if limit is None or", FAST),
+    ("the band limit", "orchestrator/rules.py",
+     "or amount_minor <= 0 or amount_minor > limit:", "or amount_minor <= 0:", FAST),
+    ("timer version", "orchestrator/engine.py",
+     "if (workflow is None or workflow.timer_version != timer_version or workflow.timer_at is None",
+     "if (workflow is None or workflow.timer_at is None", FAST),
+    ("timer due time", "orchestrator/engine.py",
+     "                or workflow.timer_at > now):", "                or False):", FAST),
+    ("claim generation", "services/workflow_turn.py",
+     'return owner[0] != "staff" and (claim_generation is None or owner[1] == claim_generation)',
+     'return owner[0] != "staff"', FAST),
+    ("offset committed after the database", "events/consumer.py",
+     "        try:\n            applied = self.projector.apply(snapshot)",
+     "        self._commit(message)\n        try:\n            applied = self.projector.apply(snapshot)",
+     ["tests/test_order_events.py"]),
+    ("10-minute cancel wait", "orchestrator/rules.py",
+     "return requested is not None and step.now - requested >= CANCEL_WAIT",
+     "return requested is not None", FAST),
+    ("items belong to the order", "orchestrator/inputs.py",
+     "if item_id not in ordered or qty <= 0:", "if qty <= 0 and item_id in ordered:", FAST),
+    ("form quantity cap", "orchestrator/inputs.py",
+     "if seen[item_id] > ordered[item_id]:", "if False:", FAST),
+    ("job lease token", "store/jobs.py",
+     "WHERE job_id = %s AND lease_token = %s RETURNING 1 AS ok", "WHERE job_id = %s AND %s IS NOT NULL RETURNING 1 AS ok",
+     FAST),
+    ("no remedy of nothing", "orchestrator/rules.py",
+     "    if request.amount_minor <= 0:\n        raise RemedyInvalid", "    if False:\n        raise RemedyInvalid",
+     FAST),
+    ("v1's refund blocks an automatic credit", "orchestrator/rules.py",
+     "    if step.orchestrator.workflows.v1_refunds_for_order(step.workflow.order_id):", "    if False:", FAST),
+    ("one void per order", "orchestrator/rules.py",
+     "    return any(key != step.workflow.key for key in step.orchestrator.workflows.voids_for_order("
+     "step.workflow.order_id))", "    return False", FAST),
+    ("rule 0 needs an uncaptured hold", "orchestrator/rules.py",
+     '    return bool(result) and result.get("payment", {}).get("state") == "authorized"',
+     "    return bool(result)", FAST),
+]
+
+
+def run(name, relative, guard, removed, tests) -> bool:
+    path = SRC / relative
+    original = path.read_text(encoding="utf-8")
+    if original.count(guard) != 1:
+        print(f"ERROR {name}: the guard is not found exactly once in {relative}")
+        return False
+    path.write_text(original.replace(guard, removed), encoding="utf-8")
+    try:
+        result = subprocess.run([sys.executable, "-m", "pytest", "-x", "-q", "-p", "no:warnings", *tests],
+                                cwd=ROOT, capture_output=True, text=True, timeout=900)
+    finally:
+        path.write_text(original, encoding="utf-8")
+    caught = result.returncode != 0
+    failed = next((line for line in result.stdout.splitlines() if line.startswith("FAILED")), "")
+    print(f"{'caught ' if caught else 'MISSED '} {name}: {failed[7:].split(' - ')[0] if caught else 'all green'}")
+    return caught
+
+
+def main(names) -> int:
+    chosen = [m for m in MUTATIONS if not names or m[0] in names]
+    missed = [m[0] for m in chosen if not run(*m)]
+    print(f"{len(chosen) - len(missed)} of {len(chosen)} mutations caught")
+    return 1 if missed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
