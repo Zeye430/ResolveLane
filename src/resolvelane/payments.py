@@ -36,7 +36,7 @@ from typing import Protocol
 
 from resolvelane import metrics
 from resolvelane.logs import trace_context
-from resolvelane.store import CaseStore
+from resolvelane.store import CaseStore, StoreBusy
 from resolvelane.store.cases import case_key
 from resolvelane.domain.case import Case, CaseMessage, CaseStatus, MessageRole
 from resolvelane.domain.refund import FINAL_PAYMENT_STATUSES, Payment, PaymentStatus, Refund
@@ -162,11 +162,17 @@ def send_due(cases: CaseStore, provider: PaymentProvider, limit: int = 20,
         if stop is not None and stop.is_set():
             break
         with trace_context():  # each attempt's log lines share a trace ID
-            claim = _claim(cases, case_id, payment_id)
-            if claim is not None:
-                result, error = _ask(provider, claim)
-                _record(cases, claim, result, error)
-                attempted += 1
+            try:
+                claim = _claim(cases, case_id, payment_id)
+                if claim is not None:
+                    result, error = _ask(provider, claim)
+                    _record(cases, claim, result, error)
+                    attempted += 1
+            except StoreBusy:
+                # The case stayed locked: skip this payment and go on with the others. If the
+                # provider was already asked, the claim's lease expires and the next attempt looks
+                # the refund up with the provider before sending anything.
+                logger.warning("payment_skipped_case_busy case=%s payment=%s", case_id, payment_id)
         if after_each is not None:
             after_each()
     return attempted

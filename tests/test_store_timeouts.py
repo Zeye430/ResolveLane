@@ -145,3 +145,35 @@ def test_a_summary_of_a_busy_case_is_left_for_a_later_message(database_url):
         thread.join()
     assert store.summary(case.case_id) is None
     assert CaseSummarizer(llm_sim_provider(), store).summarize(case.case_id) is not None  # the next try works
+
+
+def test_a_locked_case_skips_its_payment_and_the_pass_goes_on(database_url):
+    from resolvelane.payments import send_due
+    from resolvelane.refunds import RefundProposal
+    from resolvelane.services import support_desk
+    from resolvelane.simulator.fixtures import ORDERS
+    from resolvelane.simulator.order_source import InMemoryOrderSource
+    from resolvelane.simulator.payment_provider import SimulatedPaymentProvider
+
+    database = Database.scratch(database_url, lock_timeout_s=0.5)
+    store = CaseStore(database)
+    for item in ("item-1", "item-2"):
+        case = store.new_case("demo-customer-101")
+        case.order_id = "demo-order-1001"
+        store.commit(case)
+        refund = support_desk.propose_refund(store, InMemoryOrderSource(ORDERS), "demo-agent-301", case.case_id,
+                                             RefundProposal(((item, 1),), False, "Missing"))
+        support_desk.approve_refund(store, InMemoryOrderSource(ORDERS), "demo-agent-302", refund.refund_id, 1)
+    (locked, _), (free, _) = store.due_payments(store.clock(), 20)
+    inside, release = threading.Event(), threading.Event()
+    thread = hold(database, case_key(locked), inside, release)
+    provider = SimulatedPaymentProvider()
+    try:
+        assert send_due(store, provider) == 1
+    finally:
+        release.set()
+        thread.join()
+    status = {case_id: store.get(case_id).refunds[0].payment.status.value for case_id in (locked, free)}
+    assert status == {locked: "pending", free: "succeeded"} and provider.create_calls == 1
+    assert send_due(store, provider) == 1  # the skipped payment is sent on the next pass
+    assert store.get(locked).refunds[0].payment.status.value == "succeeded"
