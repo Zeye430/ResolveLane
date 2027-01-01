@@ -1,6 +1,8 @@
 # DESIGN §2.2 and Appendix A12: reads the order-status projection. Once the ETA is 15 min or more
 # overdue the late form is offered (a late workflow opens); no progress for 45 min, or 60 min past
-# the ETA, is stuck: apology, the late form and a logistics escalation.
+# the ETA, is stuck: apology, the late form and a logistics escalation. Each progress check also
+# reads the projection for an ending its event may not have brought (a customer cancel emits none),
+# and tracking stops 6 hours after the workflow opened.
 reason: where_is_my_order
 priority: GENERAL
 tools_by_state:
@@ -16,6 +18,9 @@ workflow:
     - {from: identify_order, on: order_identified, guard: order_delivered, to: delivered_check}
     - {from: identify_order, on: order_identified, to: status_shared}
     - {from: [status_shared, late_offered, stuck], on: delivered, to: delivered_check}
+    - {from: [status_shared, late_offered], on: progress_check, guard: order_delivered, to: delivered_check}
+    - {from: [status_shared, late_offered], on: progress_check, guard: order_cancelled, to: closed}
+    - {from: [status_shared, late_offered], on: progress_check, guard: tracking_over, to: closed}
     - {from: status_shared, on: progress_check, guard: order_stuck, to: stuck, effect: escalate_dispatch}
     - {from: status_shared, on: progress_check, guard: eta_overdue, to: late_offered, effect: open_late}
     - {from: status_shared, on: progress_check, to: status_shared}

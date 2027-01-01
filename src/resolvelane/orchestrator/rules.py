@@ -32,6 +32,7 @@ STUCK_AFTER_NO_PROGRESS = timedelta(minutes=45)
 STUCK_AFTER_ETA = timedelta(minutes=60)
 LATE_FORM_AFTER_ETA = timedelta(minutes=15)
 CANCEL_WAIT = timedelta(minutes=10)
+TRACK_FOR = timedelta(hours=6)          # where_is_my_order stops its progress checks
 CANCEL_POLL_FOR = timedelta(hours=24)    # after the hand-off, a late answer is still looked for
 STAGE_ORDER = ("placed", "accepted", "picked_up", "delivered")
 
@@ -166,6 +167,11 @@ def order_stuck(step: "Step") -> bool:
     eta = _parse(order.get("estimated_delivery_at"))
     return ((last is not None and step.now - last >= STUCK_AFTER_NO_PROGRESS)
             or (eta is not None and step.now - eta >= STUCK_AFTER_ETA))
+
+
+@guard
+def tracking_over(step: "Step") -> bool:
+    return step.now - step.workflow.created_at >= TRACK_FOR
 
 
 @guard
