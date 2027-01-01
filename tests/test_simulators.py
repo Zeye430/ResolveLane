@@ -143,3 +143,20 @@ def test_the_worker_beats_after_each_payment_and_stops_between_them(scratch_data
 
     assert provider.create_calls == 2  # the third payment is left for the next worker
     assert None not in beats_seen and beats_seen[1] > beats_seen[0]
+
+
+def test_importing_a_simulator_leaves_the_process_logging_alone():
+    """The worker imports payment_service for its HTTP client; its log lines must still name the worker."""
+    import json
+    import subprocess
+    import sys
+
+    code = ("import logging, sys\n"
+            "from resolvelane.logs import configure_logging\n"
+            "from resolvelane.settings import Settings\n"
+            "configure_logging(Settings(service='worker'), stream=sys.stdout)\n"
+            "from resolvelane.simulator import llm_sim, order_service, payment_service\n"
+            "logging.getLogger('resolvelane.worker').info('after_import')\n")
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=True)
+    lines = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+    assert [(line["service"], line["msg"]) for line in lines] == [("worker", "after_import")]

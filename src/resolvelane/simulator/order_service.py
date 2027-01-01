@@ -1,6 +1,6 @@
 """order-sim: the fixture orders over HTTP.
 
-    uvicorn resolvelane.simulator.order_service:app --port 8000
+    uvicorn --factory resolvelane.simulator.order_service:serve --port 8000
 
 In P0 it serves the same fixtures the API reads in process. Phase P1 makes it the source of
 order events: snapshots to Kafka, and the gap fetch the consumer calls.
@@ -35,12 +35,12 @@ def create_service() -> FastAPI:
     return service
 
 
-def _serve() -> FastAPI:
+def serve() -> FastAPI:
+    """The service with this process's logging set up, for uvicorn --factory. A factory rather than
+    a module-level app, so importing this module (the worker does, for the client) changes nothing."""
     from resolvelane.logs import configure_logging
     from resolvelane.settings import Settings
 
     configure_logging(Settings.from_env(service="order-sim"))
     return create_service()
 
-
-app = _serve()

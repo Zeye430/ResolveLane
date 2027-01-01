@@ -112,19 +112,19 @@ services:
   # --- simulators --------------------------------------------------------------------------
   order-sim:
     <<: *app
-    command: ["uvicorn", "resolvelane.simulator.order_service:app", "--host", "0.0.0.0", "--port", "8000"]
+    command: ["uvicorn", "--factory", "resolvelane.simulator.order_service:serve", "--host", "0.0.0.0", "--port", "8000"]
     healthcheck: *http-health
 
   payment-sim:
     <<: *app
-    command: ["uvicorn", "resolvelane.simulator.payment_service:app", "--host", "0.0.0.0", "--port", "8000"]
+    command: ["uvicorn", "--factory", "resolvelane.simulator.payment_service:serve", "--host", "0.0.0.0", "--port", "8000"]
     environment:
       RESOLVELANE_PAYMENT_FAULTS: ${RESOLVELANE_PAYMENT_FAULTS:-}
     healthcheck: *http-health
 
   llm-sim:
     <<: *app
-    command: ["uvicorn", "resolvelane.simulator.llm_sim:app", "--host", "0.0.0.0", "--port", "8000"]
+    command: ["uvicorn", "--factory", "resolvelane.simulator.llm_sim:serve", "--host", "0.0.0.0", "--port", "8000"]
     healthcheck: *http-health
 
   # --- our services ----------------------------------------------------------------------------

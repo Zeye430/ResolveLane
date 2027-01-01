@@ -1,6 +1,6 @@
 """payment-sim: the simulated payment provider as an HTTP service, and the client the worker uses.
 
-    uvicorn resolvelane.simulator.payment_service:app --port 8000
+    uvicorn --factory resolvelane.simulator.payment_service:serve --port 8000
 
 One provider for every worker process, so a refund sent by one worker is found by another
 (``find_refund``), as with a real provider. State is in memory: a restart forgets refunds.
@@ -96,12 +96,12 @@ class HttpPaymentProvider:
         self._client.close()
 
 
-def _serve() -> FastAPI:
+def serve() -> FastAPI:
+    """The service with this process's logging set up, for uvicorn --factory. A factory rather than
+    a module-level app, so importing this module (the worker does, for the client) changes nothing."""
     from resolvelane.logs import configure_logging
     from resolvelane.settings import Settings
 
     configure_logging(Settings.from_env(service="payment-sim"))
     return create_service()
 
-
-app = _serve()

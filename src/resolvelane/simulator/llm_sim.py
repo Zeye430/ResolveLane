@@ -1,6 +1,6 @@
 """llm-sim: an Anthropic-compatible Messages endpoint that answers deterministically, for free.
 
-    uvicorn resolvelane.simulator.llm_sim:app --port 8000
+    uvicorn --factory resolvelane.simulator.llm_sim:serve --port 8000
     ANTHROPIC_BASE_URL=http://llm-sim:8000 ANTHROPIC_API_KEY=llm-sim ANTHROPIC_MODEL=llm-sim-1
 
 It recognizes the application's three kinds of request by their system prompt:
@@ -72,12 +72,12 @@ def create_service() -> FastAPI:
     return service
 
 
-def _serve() -> FastAPI:
+def serve() -> FastAPI:
+    """The service with this process's logging set up, for uvicorn --factory. A factory rather than
+    a module-level app, so importing this module (the worker does, for the client) changes nothing."""
     from resolvelane.logs import configure_logging
     from resolvelane.settings import Settings
 
     configure_logging(Settings.from_env(service="llm-sim"))
     return create_service()
 
-
-app = _serve()
