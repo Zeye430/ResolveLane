@@ -172,7 +172,8 @@ def test_sql_drivers_are_imported_only_in_the_store():
 
 
 def test_infrastructure_modules_read_configuration_only_through_settings():
-    for name in ("store/db.py", "store/cases.py", "store/migrate.py", "store/__main__.py", "logs.py", "tracing.py"):
+    for name in ("store/db.py", "store/cases.py", "store/migrate.py", "store/__main__.py", "logs.py", "tracing.py",
+                 "worker/__main__.py"):
         tree = ast.parse((SRC / name).read_text(encoding="utf-8"))
         uses = [node for node in ast.walk(tree)
                 if isinstance(node, ast.Attribute) and node.attr in ("environ", "getenv")]
