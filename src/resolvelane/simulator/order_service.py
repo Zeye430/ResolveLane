@@ -191,7 +191,8 @@ class OrderSim:
                                          "payment": dict(order["payment"])}
                     published.append(snapshot)
                 else:
-                    command["result"] = {"result": "not_cancelled", "stage": order["stage"]}
+                    command["result"] = {"result": "not_cancelled", "stage": order["stage"],
+                                         "payment": dict(order["payment"])}
         for snapshot in published:
             self._emit(snapshot)
 

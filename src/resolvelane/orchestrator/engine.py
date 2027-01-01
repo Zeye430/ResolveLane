@@ -44,7 +44,7 @@ FOLLOW_UP_WINDOW = timedelta(days=7)
 # States in which something is outstanding with another service or a person: a case with a
 # workflow here cannot close (Appendix A16.3).
 OPEN_COMMAND_STATES = frozenset({"remedy_pending", "awaiting_approval", "cancel_requested", "cancel_pending",
-                                 "change_requested"})
+                                 "cancel_timed_out", "change_requested"})
 
 
 class EventRefused(Exception):
@@ -134,7 +134,8 @@ class Step:
             minutes = minutes_late(order, self.now) if order else None
             return {"rung": "credit", "amount_minor": late_credit_minor(minutes) if minutes is not None else 0}
         if reason == "cancellation":
-            result = self.last("cancel_cancelled") or self.last("cancelled_by_platform") or {}
+            from resolvelane.orchestrator.rules import cancel_result
+            result = cancel_result(self)
             payment = result.get("payment", {})
             return {"rung": "full_refund", "amount_minor": int(payment.get("amount_minor", order.get("total_minor", 0)))}
         return {"rung": "apology", "amount_minor": 0}
@@ -205,7 +206,14 @@ class Orchestrator:
         """An effect that opens another reason's workflow for the same case and order."""
         if step.dry_run:
             return
-        self.open(step.workflow.case_id, reason, order_id=step.workflow.order_id)
+        workflow, _ = self.open(step.workflow.case_id, reason, order_id=step.workflow.order_id)
+        machine = self.machines[reason]
+        if step.workflow.order_id and machine.transitions_for(workflow.state, "order_identified"):
+            # The order is already known from the workflow that opened this one: identify it here
+            # too, so the customer is not asked again (from the record, never from the model).
+            self.apply(workflow.key, Event("order_identified", "internal",
+                                           event_id_for(workflow.key, "opened_by", step.workflow.key),
+                                           {"order_id": step.workflow.order_id}, actor="system"))
 
     # --- applying events -----------------------------------------------------------------------
 

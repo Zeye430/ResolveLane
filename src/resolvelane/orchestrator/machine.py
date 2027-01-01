@@ -42,7 +42,7 @@ SOURCES = frozenset({
 EVENTS: dict[str, frozenset[str]] = {name: frozenset(sources) for name, sources in {
     "opened": {"internal"},
     "evaluated": {"internal"},
-    "order_identified": {"tool_result", "customer_action"},
+    "order_identified": {"tool_result", "customer_action", "internal"},  # internal: from the opening workflow
     "charges_read": {"tool_result"},
     "form_submitted": {"form"},
     "cancel_pressed": {"customer_action"},

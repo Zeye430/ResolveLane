@@ -114,6 +114,13 @@ class WorkflowStore:
                               "AND (context ->> 'auto_decision')::boolean", (order_id,)).fetchall()
         return [WorkflowKey(row["case_id"], row["reason"], row["instance"]) for row in rows]
 
+    def voids_for_order(self, order_id: str) -> list[WorkflowKey]:
+        """Workflows of any case that asked for the void of the order's hold."""
+        with self.cases._connection() as db:
+            rows = db.execute("SELECT case_id, reason, instance FROM case_workflows WHERE order_id = %s "
+                              "AND context -> 'remedy' ->> 'rung' = 'void'", (order_id,)).fetchall()
+        return [WorkflowKey(row["case_id"], row["reason"], row["instance"]) for row in rows]
+
     def case_owner(self, case_id: str) -> tuple[str, int] | None:
         with self.cases._connection() as db:
             row = db.execute("SELECT owner, claim_generation FROM cases WHERE case_id = %s", (case_id,)).fetchone()

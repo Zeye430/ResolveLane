@@ -163,6 +163,8 @@ def test_cancel_pending_then_cancelled(store, clock):
 
 
 def test_a_cancel_left_pending_for_ten_minutes_is_handed_off(store, clock):
+    """Still unanswered at 10 minutes: a person takes over and the customer is told we are still
+    waiting, never that the order could not be cancelled."""
     orch, sim, effects, runner, key = setup(store, clock)
     sim.cancel_decision_after["demo-order-2205"] = timedelta(hours=1)
     inputs.press(orch, CUSTOMER, key, "cancel", action_id="press-1")
@@ -171,5 +173,83 @@ def test_a_cancel_left_pending_for_ten_minutes_is_handed_off(store, clock):
         clock.advance(seconds=30)
         runner.run_until_idle()
     workflow = orch.workflows.workflow(key)
-    assert workflow.state == "explained" and workflow.context["handoff"]["priority"] == "MONEY"
+    assert workflow.state == "cancel_timed_out" and workflow.context["handoff"]["priority"] == "MONEY"
+    reply = orch.machine("cancellation").replies[workflow.state]
+    assert "could not be cancelled" not in reply and not PROMISES.search(reply.replace("cancel your order", ""))
     assert effects.calls == []
+
+
+def test_a_merchant_who_cancels_after_the_hand_off_still_gets_the_void(store, clock):
+    """Review finding 2b: the merchant decides at minute 12. Polling goes on after the hand-off, so
+    the late cancel is seen and the hold is voided."""
+    orch, sim, effects, runner, key = setup(store, clock)
+    sim.cancel_decision_after["demo-order-2205"] = timedelta(minutes=12)
+    inputs.press(orch, CUSTOMER, key, "cancel", action_id="press-1")
+    runner.run_until_idle()
+    for _ in range(40):                                   # 20 minutes
+        clock.advance(seconds=30)
+        runner.run_until_idle()
+    assert orch.workflows.workflow(key).state == "remedy_issued"
+    assert [r.rung for r in effects.effects()] == ["void"]
+
+
+def test_polling_a_cancel_stops_after_a_day(store, clock):
+    orch, sim, effects, runner, key = setup(store, clock)
+    sim.cancel_decision_after["demo-order-2205"] = timedelta(days=3)
+    inputs.press(orch, CUSTOMER, key, "cancel", action_id="press-1")
+    runner.run_until_idle()
+    for _ in range(26):
+        clock.advance(hours=1)
+        for _ in range(12):
+            clock.advance(minutes=5)
+            runner.run_until_idle()
+    workflow = orch.workflows.workflow(key)
+    assert workflow.state == "cancel_unanswered" and workflow.timer_at is None
+    inputs.staff_close(orch, key, "demo-agent-301", action_id="close-1")
+    assert orch.workflows.workflow(key).state == "closed"
+
+
+def test_an_order_cancelled_by_someone_else_is_treated_as_cancelled(store, clock):
+    """Review finding 2a: order-sim answers not_cancelled with stage cancelled (the platform got
+    there first). That is a cancelled order: the hold is voided, nobody is told it could not be."""
+    orch, sim, effects, runner, key = setup(store, clock)
+    sim.advance("demo-order-2205", "cancelled", cancelled_by="platform", publish=False)
+    inputs.press(orch, CUSTOMER, key, "cancel", action_id="press-1")
+    runner.run_until_idle()
+    assert orch.workflows.workflow(key).state == "remedy_issued"
+    assert [r.rung for r in effects.effects()] == ["void"]
+
+
+def test_a_platform_cancel_opens_a_cancellation_that_voids_the_hold(store, clock):
+    """Review finding 2a: where-is-my-order sees cancelled_by_platform; the cancellation workflow it
+    opens starts from that event and voids the hold, without the customer doing anything."""
+    placed = snapshot(order_id="demo-order-2205", stage="placed", payment_state="authorized", at=clock(),
+                      eta=clock() + timedelta(minutes=40), source_ts=clock(),
+                      items=[{"item_id": "curry", "name": "Curry", "quantity": 5, "unit_price_minor": 1500}])
+    project(store, placed)
+    effects = InMemoryEffects()
+    orch = Orchestrator(store, Ports(JobRemedies(JobStore(store))))
+    runner = JobRunner(orch, effects=effects)
+    wismo = open_workflow(orch, new_case(store), "where_is_my_order")
+    inputs.select_order(orch, CUSTOMER, wismo.key, "demo-order-2205", action_id="pick")
+    assert orch.workflows.workflow(wismo.key).state == "status_shared"
+    timeline = placed["timeline"] + [{"stage": "cancelled", "at": clock().isoformat()}]
+    project(store, {**placed, "seq": 2, "stage": "cancelled", "cancelled_by": "platform", "timeline": timeline})
+    runner.run_until_idle()
+    states = {w.reason: w.state for w in orch.workflows.workflows(wismo.case_id)}
+    assert states == {"where_is_my_order": "closed", "cancellation": "remedy_issued"}
+    assert [(r.rung, r.amount_minor) for r in effects.effects()] == [("void", 7500)]
+
+
+def test_one_void_per_order_across_cases(store, clock):
+    """A second case about the same cancelled order does not ask for a second void."""
+    orch, sim, effects, runner, key = setup(store, clock)
+    inputs.press(orch, CUSTOMER, key, "cancel", action_id="press-1")
+    runner.run_until_idle()
+    assert [r.rung for r in effects.effects()] == ["void"]
+    other = open_workflow(orch, new_case(store), "cancellation")
+    project(store, {**sim.snapshot("demo-order-2205")})
+    inputs.select_order(orch, CUSTOMER, other.key, "demo-order-2205", action_id="pick-2")
+    runner.run_until_idle()
+    assert orch.workflows.workflow(other.key).state == "already_cancelled"
+    assert [r.rung for r in effects.effects()] == ["void"]

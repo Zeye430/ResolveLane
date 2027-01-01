@@ -110,7 +110,8 @@ def test_where_is_my_order_shares_the_status_then_offers_late_then_escalates(sto
     assert desk.identify(key) == "status_shared"
     clock.advance(minutes=30)                                  # 20 minutes past the ETA, no progress
     desk.runner.run_until_idle()
-    assert desk.states() == {"where_is_my_order": "late_offered", "late": "identify_order"}
+    # Review finding 15: the late workflow it opens knows the order, so the credit is offered now.
+    assert desk.states() == {"where_is_my_order": "late_offered", "late": "credit_offered"}
     clock.advance(minutes=45)
     desk.runner.run_until_idle()
     assert desk.state(key) == "stuck"
@@ -144,7 +145,7 @@ def test_never_arrived_for_an_order_still_on_its_way_is_where_is_my_order(store)
     desk = Desk(store)
     key = desk.open("never_arrived")
     assert desk.identify(key) == "explained"
-    assert desk.states()["where_is_my_order"] == "identify_order"
+    assert desk.states()["where_is_my_order"] == "status_shared"  # finding 15: the order is carried over
 
 
 @pytest.mark.parametrize("reason", ["wrong_items", "quality_damage"])

@@ -32,6 +32,7 @@ STUCK_AFTER_NO_PROGRESS = timedelta(minutes=45)
 STUCK_AFTER_ETA = timedelta(minutes=60)
 LATE_FORM_AFTER_ETA = timedelta(minutes=15)
 CANCEL_WAIT = timedelta(minutes=10)
+CANCEL_POLL_FOR = timedelta(hours=24)    # after the hand-off, a late answer is still looked for
 STAGE_ORDER = ("placed", "accepted", "picked_up", "delivered")
 
 GUARDS: dict[str, Callable[["Step"], bool]] = {}
@@ -177,15 +178,46 @@ def cancel_wait_over(step: "Step") -> bool:
 
 
 @guard
+def cancel_poll_expired(step: "Step") -> bool:
+    requested = _parse(step.context.get("cancel", {}).get("requested_at"))
+    return requested is not None and step.now - requested >= CANCEL_POLL_FOR
+
+
+def cancel_result(step: "Step") -> dict:
+    """The record that the order is cancelled: the order service's answer to our command, the
+    platform's cancel event, or else the projection showing the order cancelled."""
+    result = step.last("cancel_cancelled") or step.last("cancelled_by_platform")
+    if result:
+        return result
+    order = step.order() or {}
+    if order.get("stage") == "cancelled":
+        return {"result": "cancelled", "payment": dict(order.get("payment") or {}), "from": "projection"}
+    return {}
+
+
+@guard
+def order_cancelled(step: "Step") -> bool:
+    return (step.order() or {}).get("stage") == "cancelled"
+
+
+@guard
+def already_released(step: "Step") -> bool:
+    """Another workflow already asked for the void of this order's hold: one void per order."""
+    if not step.dry_run:
+        step.orchestrator.cases.lock(order_key(step.workflow.order_id))
+    return any(key != step.workflow.key for key in step.orchestrator.workflows.voids_for_order(step.workflow.order_id))
+
+
+@guard
 def hold_uncaptured(step: "Step") -> bool:
     """Rule 0: the order service confirmed the cancel and the payment is still an authorization."""
-    result = step.last("cancel_cancelled") or step.last("cancelled_by_platform")
+    result = cancel_result(step)
     return bool(result) and result.get("payment", {}).get("state") == "authorized"
 
 
 @guard
 def captured_refund_auto(step: "Step") -> bool:
-    result = step.last("cancel_cancelled") or step.last("cancelled_by_platform")
+    result = cancel_result(step)
     if not result or result.get("payment", {}).get("state") != "captured":
         return False
     return _auto_common(step, int(result["payment"].get("amount_minor", 0)))
@@ -256,7 +288,7 @@ def issue_auto_remedy(step: "Step") -> None:
                            {"kind": "timeline", "minutes_late": round(minutes, 1),
                             "form_id": str(step.form().form_id)})
     elif reason == "cancellation":
-        result = step.last("cancel_cancelled") or step.last("cancelled_by_platform")
+        result = cancel_result(step)
         request = _request(step, "full_refund", int(result["payment"]["amount_minor"]), "system:auto", "AUTO",
                            {"kind": "order_cancel_result", "command_id": step.context.get("cancel", {}).get("command_id")})
     else:
@@ -267,7 +299,7 @@ def issue_auto_remedy(step: "Step") -> None:
 @effect
 def issue_void(step: "Step") -> None:
     """Rule 0: void the uncaptured hold at any amount; no money moves, no allowance is used."""
-    result = step.last("cancel_cancelled") or step.last("cancelled_by_platform")
+    result = cancel_result(step)
     _issue(step, _request(step, "void", int(result["payment"]["amount_minor"]), "system:auto", "AUTO",
                           {"kind": "order_cancel_result",
                            "command_id": step.context.get("cancel", {}).get("command_id")}))

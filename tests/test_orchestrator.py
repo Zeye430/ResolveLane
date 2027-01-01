@@ -55,7 +55,7 @@ def test_an_event_from_the_model_is_refused(store):
     orch = orchestrator(store)
     case_id = new_case(store)
     workflow = open_workflow(orch, case_id, "missing_items")
-    for source in ("model", "tool_result_text", "internal"):
+    for source in ("model", "tool_result_text", "order_event", "form"):
         with pytest.raises(EventRefused):
             orch.deliver(workflow.key, Event("order_identified", source, payload={"order_id": "demo-order-2204"}))
     with pytest.raises(EventRefused):

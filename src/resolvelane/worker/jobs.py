@@ -120,11 +120,12 @@ class JobRunner:
         payload = job.payload
         key = _key(payload)
         operation, command_id, order_id = payload["operation"], payload["command_id"], payload["order_id"]
-        if operation == "cancel":
-            answer = self.order_service.cancel(order_id, command_id, payload.get("requested_by", ""), command_id)
-            kind = CANCEL_RESULTS[answer["result"]]
-        elif operation == "poll_cancel":
-            answer = self.order_service.command(order_id, command_id)
+        if operation in ("cancel", "poll_cancel"):
+            answer = (self.order_service.cancel(order_id, command_id, payload.get("requested_by", ""), command_id)
+                      if operation == "cancel" else self.order_service.command(order_id, command_id))
+            if answer["result"] == "not_cancelled" and answer.get("stage") == "cancelled":
+                # Not by our command, but the order is cancelled (the platform or merchant got there first).
+                answer = {**answer, "result": "cancelled", "cancelled_by": "other"}
             kind = CANCEL_RESULTS[answer["result"]]
         elif operation == "change":
             answer = self.order_service.change(order_id, command_id, payload["change"])
