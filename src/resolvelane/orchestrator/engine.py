@@ -378,10 +378,26 @@ class Orchestrator:
                 if not workflow.terminal and (workflow.state in OPEN_COMMAND_STATES
                                               or workflow.context.get("remedy", {}).get("state") == "effect_pending")]
 
-    def close_case(self, case_id: str) -> None:
-        """Inside write(case_key): refuse while a command or approval of the case is open (A16.3)."""
+    def close_case(self, case_id: str, actor: str = "system") -> None:
+        """Inside write(case_key): refuse while a command or approval of the case is open (A16.3),
+        else close every live workflow of the case, each with a recorded ``case_closed``
+        transition, so none of them acts on the resolved case later (a form, a timer)."""
         self.cases.require_case_lock(case_id)
-        self.workflows.workflows(case_id, lock=True)
+        live = [workflow for workflow in self.workflows.workflows(case_id, lock=True) if not workflow.terminal]
         blockers = self.blockers(case_id)
         if blockers:
             raise CaseHasOpenCommand(blockers)
+        now = self.cases.clock()
+        for workflow in live:
+            machine = self.machines[workflow.reason]
+            target = "closed" if "closed" in machine.terminal else sorted(machine.terminal)[0]
+            event_id = event_id_for(workflow.key, "case_closed", workflow.version)
+            self.workflows.claim_event(workflow.key, event_id, "case_closed", "staff", now)
+            moved = workflow.with_(state=target, version=workflow.version + 1, terminal=True, updated_at=now,
+                                   timer_at=None, timer_event=None, timer_action=None)
+            self.workflows.update_workflow(moved)
+            self.workflows.append_transition(workflow.key, moved.version, workflow.state, target, event_id,
+                                             "case_closed", actor, now)
+            metrics.WORKFLOW_EVENTS.labels(workflow.reason, "moved").inc()
+            logger.info("workflow_transition workflow=%s %s --case_closed--> %s version=%d", workflow.key,
+                        workflow.state, target, moved.version)

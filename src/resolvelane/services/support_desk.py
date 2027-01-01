@@ -189,8 +189,9 @@ def reply(cases: CaseStore, agent_id: str, case_id: str, text: str, key: str | N
 def resolve(cases: CaseStore, agent_id: str, case_id: str, note: str, key: str | None = None,
             close_workflows=None) -> DeskResult:
     """Close the case. The note is internal; a later customer message reopens the case.
-    ``close_workflows(case_id)`` (the orchestrator's close_case) runs in the same unit of work and
-    refuses while a workflow waits on a command, an effect or an approval."""
+    ``close_workflows(case_id, agent_id)`` (the orchestrator's close_case) runs in the same unit of
+    work: it refuses while a workflow waits on a command, an effect or an approval, and otherwise
+    closes the case's live workflows."""
     def change(case: Case, now) -> DeskResult:
         if case.status is CaseStatus.RESOLVED:
             raise CaseResolved
@@ -199,7 +200,7 @@ def resolve(cases: CaseStore, agent_id: str, case_id: str, note: str, key: str |
         if close_workflows is not None:
             from resolvelane.orchestrator.engine import CaseHasOpenCommand
             try:
-                close_workflows(case.case_id)
+                close_workflows(case.case_id, agent_id)
             except CaseHasOpenCommand as error:
                 raise RefundConflict(f"This case is waiting on {', '.join(error.blockers)}; it can close once "
                                      "that finishes") from None

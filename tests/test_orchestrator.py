@@ -228,8 +228,6 @@ def test_case_cannot_close_with_open_command(store):
     project(store, snapshot(packing_exceptions=[("burger", 1)]))
     case_id = new_case(store)
     key = identified(orch, case_id, "missing_items").key
-    with store.write(case_key(case_id)):
-        orch.close_case(case_id)  # nothing open yet
     inputs.submit_form(orch, CUSTOMER, key, uuid.uuid4(), [("burger", 1)])
     assert orch.workflows.workflow(key).state == "remedy_pending"
     with pytest.raises(CaseHasOpenCommand, match="missing_items/1:remedy_pending"):
@@ -241,6 +239,33 @@ def test_case_cannot_close_with_open_command(store):
     with store.write(case_key(case_id)):
         orch.close_case(case_id)
 
+
+
+def test_closing_a_case_closes_its_live_workflows(store):
+    """Staff resolve the case while a claim waits for its form and a safety report is queued: the
+    form that comes later issues nothing, and a second report is a new handoff (finding 12)."""
+    remedies = RecordingRemedies()
+    orch = orchestrator(store, remedies)
+    project(store, snapshot(packing_exceptions=[("burger", 1)]))
+    case_id = new_case(store)
+    claim = identified(orch, case_id, "missing_items").key
+    safety = open_workflow(orch, case_id, "allergy_safety").key
+    assert orch.workflows.workflow(claim).state == "collect_items"
+    assert orch.workflows.workflow(safety).state == "queued"
+    with store.write(case_key(case_id)):
+        orch.close_case(case_id, actor="support-1")
+    for key in (claim, safety):
+        workflow = orch.workflows.workflow(key)
+        assert (workflow.state, workflow.terminal, workflow.timer_at) == ("closed", True, None)
+        last = orch.workflows.transitions(key)[-1]
+        assert (last["event"], last["to_state"], last["actor"]) == ("case_closed", "closed", "support-1")
+    inputs.submit_form(orch, CUSTOMER, claim, uuid.uuid4(), [("burger", 1)])
+    assert orch.workflows.workflow(claim).state == "closed"
+    assert remedies.requests == []
+    with store.write(case_key(case_id)):
+        second, results = orch.open(case_id, "allergy_safety")
+    assert second.key.instance == 2
+    assert [result.effect for result in results] == ["hand_off_safety"]
 
 def test_effect_refused_returns_to_a_person(store):
     orch = orchestrator(store)
