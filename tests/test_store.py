@@ -1,17 +1,26 @@
 """The store's unit of work on Postgres: locks that hold across processes, snapshots, boundaries."""
 
 import ast
+import re
 import threading
 import time
 from pathlib import Path
 
+import anthropic
 import psycopg
 import pytest
+from fastapi.testclient import TestClient
 
 from resolvelane.domain.case import CaseMessage, CaseStatus, CaseSummary, MessageRole
+from resolvelane.llm import LLMProvider
+from resolvelane.memory import CaseSummarizer
 from resolvelane.payments import send_due
+from resolvelane.recognition import KeywordRecognizer
 from resolvelane.refunds import RefundProposal
+from resolvelane.resilience import CircuitBreaker
 from resolvelane.services import support_desk
+from resolvelane.services.support_chat import handle_message
+from resolvelane.simulator import llm_sim
 from resolvelane.simulator.fixtures import ORDERS
 from resolvelane.simulator.order_source import InMemoryOrderSource
 from resolvelane.simulator.payment_provider import SimulatedPaymentProvider
@@ -20,6 +29,12 @@ from resolvelane.store.cases import case_key, order_key, receipt_key
 
 SRC = Path(__file__).resolve().parent.parent / "src" / "resolvelane"
 ORDERS_SOURCE = InMemoryOrderSource(ORDERS)
+
+
+def llm_sim_provider() -> LLMProvider:
+    client = anthropic.Anthropic(api_key="llm-sim", base_url="http://testserver",
+                                 http_client=TestClient(llm_sim.create_service()), max_retries=0)
+    return LLMProvider(client, "llm-sim-1", CircuitBreaker("llm-sim-store-test", 3, 30), "llm-sim")
 
 
 def two_processes(scratch_database, reopen):
@@ -228,6 +243,67 @@ def test_write_also_locks_the_case_row(scratch_database):
         other.execute("COMMIT")
         thread.join(5)
     assert order == ["row lock released", "write"]
+
+
+CASE_TABLES = ("cases", "case_messages", "case_transitions", "case_summaries", "receipts", "refunds",
+               "refund_versions", "payments")
+WRITE_SQL = re.compile(r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(\w+)", re.IGNORECASE)
+
+
+def _writes_case_tables(function: ast.AST) -> bool:
+    return any(isinstance(node, ast.Constant) and isinstance(node.value, str)
+               and any(table in CASE_TABLES for _, table in WRITE_SQL.findall(node.value))
+               for node in ast.walk(function))
+
+
+def _holds_write(function: ast.AST) -> bool:
+    """A ``with self.write(...)`` statement in the function."""
+    return any(isinstance(node, ast.With) and any(
+        isinstance(item.context_expr, ast.Call) and isinstance(item.context_expr.func, ast.Attribute)
+        and item.context_expr.func.attr == "write" for item in node.items) for node in ast.walk(function))
+
+
+def test_case_writers_use_unit_of_work(scratch_database, monkeypatch):
+    """Every write to a case table goes through store.write(case_key): the receipt, case and order
+    advisory locks in that order, then SELECT ... FOR UPDATE on the case row (Appendix D, P0)."""
+    # 1. Statically: no module outside the store writes case tables, and in the store every function
+    # that does either holds write() itself or is only called from functions that hold it.
+    outside = [str(path.relative_to(SRC)) for path in SRC.rglob("*.py")
+               if path.parent.name != "store" and _writes_case_tables(ast.parse(path.read_text(encoding="utf-8")))]
+    assert outside == []
+    tree = ast.parse((SRC / "store" / "cases.py").read_text(encoding="utf-8"))
+    functions = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
+    callers = {name: [caller for caller, body in functions.items() if caller != name and any(
+        isinstance(node, ast.Attribute) and node.attr == name for node in ast.walk(body))] for name in functions}
+    unguarded = [name for name, body in functions.items() if _writes_case_tables(body) and not _holds_write(body)
+                 and not (callers[name] and all(_holds_write(functions[caller]) for caller in callers[name]))]
+    assert unguarded == []
+
+    # 2. At run time: through a chat turn, a support reply, a refund approved and paid, and a
+    # summary, every connection opened for writing belongs to a unit of work holding a case lock.
+    store = CaseStore(scratch_database)
+    real_connection = CaseStore._connection
+    checks = []
+
+    def checked(self, writes: bool = False):
+        if writes:
+            unit = self._unit.get()
+            checks.append(unit is not None and any(key[0] == "1-case" for key in unit.locked))
+        return real_connection(self, writes)
+
+    monkeypatch.setattr(CaseStore, "_connection", checked)
+    turn = handle_message(store, ORDERS_SOURCE, KeywordRecognizer(), "demo-customer-101",
+                          "One of my wraps is missing.", order_id="demo-order-1001", idempotency_key="key-1")
+    support_desk.reply(store, "demo-agent-301", turn.case_id, "Sorry about that, looking into it.")
+    refund = support_desk.propose_refund(store, ORDERS_SOURCE, "demo-agent-301", turn.case_id,
+                                         RefundProposal((("item-1", 1),), False, "Missing wrap"))
+    support_desk.approve_refund(store, ORDERS_SOURCE, "demo-agent-302", refund.refund_id, 1)
+    assert send_due(store, SimulatedPaymentProvider()) == 1
+    case = store.get(turn.case_id)
+    case.messages += [CaseMessage(MessageRole.CUSTOMER, f"Message {n}", store.clock()) for n in range(12)]
+    store.commit(case)
+    assert CaseSummarizer(llm_sim_provider(), store).summarize(turn.case_id) is not None
+    assert checks and all(checks), checks
 
 
 def test_sql_drivers_are_imported_only_in_the_store():

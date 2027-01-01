@@ -426,9 +426,11 @@ class CaseStore:
 
     def save_summary(self, case_id: str, summary: CaseSummary) -> bool:
         """Store a new summary version. False if that version already exists, which means another
-        summary was written meanwhile; the caller's summary is based on an older one and is dropped."""
+        summary was written meanwhile; the caller's summary is based on an older one and is dropped.
+        Like every case write, it runs in write(case_key); it raises StoreBusy if the case stays locked."""
         try:
-            with self._connection(writes=True) as db, db.transaction():  # a savepoint inside a unit of work
+            with (self.write(case_key(case_id)), self._connection(writes=True) as db,
+                  db.transaction()):  # a savepoint, so a duplicate leaves an outer unit of work usable
                 db.execute("INSERT INTO case_summaries (case_id, version, covers, text, created_at) "
                            "VALUES (%s, %s, %s, %s, %s)",
                            (case_id, summary.version, summary.covers, summary.text, summary.created_at))

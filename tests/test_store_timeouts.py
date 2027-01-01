@@ -124,3 +124,24 @@ def test_a_pooled_session_idle_in_a_transaction_is_ended(database_url):
             connection.execute("SELECT 1")
     with database.connection() as connection:  # the pool replaced the ended session
         assert connection.execute("SELECT 1 AS ok").fetchone()["ok"] == 1
+
+
+def test_a_summary_of_a_busy_case_is_left_for_a_later_message(database_url):
+    from resolvelane.domain.case import CaseMessage, MessageRole
+    from resolvelane.memory import CaseSummarizer
+    from test_store import llm_sim_provider
+
+    database = Database.scratch(database_url, lock_timeout_s=0.5)
+    store = CaseStore(database)
+    case = store.new_case("demo-customer-101")
+    case.messages += [CaseMessage(MessageRole.CUSTOMER, f"Message {n}", store.clock()) for n in range(12)]
+    store.commit(case)
+    inside, release = threading.Event(), threading.Event()
+    thread = hold(database, case_key(case.case_id), inside, release)
+    try:
+        assert CaseSummarizer(llm_sim_provider(), store).summarize(case.case_id) is None
+    finally:
+        release.set()
+        thread.join()
+    assert store.summary(case.case_id) is None
+    assert CaseSummarizer(llm_sim_provider(), store).summarize(case.case_id) is not None  # the next try works
