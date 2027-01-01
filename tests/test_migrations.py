@@ -17,7 +17,8 @@ from psycopg import sql
 
 from resolvelane.settings import Settings
 from resolvelane.store import Database
-from resolvelane.store.migrate import MIGRATIONS_DIR, _advisory_key, applied_version, migrate, migrations
+from resolvelane.store.migrate import (MIGRATIONS_DIR, SchemaMismatch, _advisory_key, applied_version,
+                                       check_schema, migrate, migrations)
 
 ROOT = Path(__file__).resolve().parent.parent
 SNAPSHOT = Path(__file__).resolve().parent / "schema" / "baseline.schema.txt"
@@ -217,3 +218,24 @@ def test_migration_files_are_numbered_without_gaps(tmp_path):
     (tmp_path / "0003_c.sql").write_text("")
     with pytest.raises(ValueError, match="without gaps"):
         migrations(tmp_path)
+
+
+# --- a rolled-back image ------------------------------------------------------------------------
+
+def test_rolled_back_image_migrates_nothing_on_a_schema_one_ahead(scratch_database, tmp_path):
+    """The next release applied 0002 and was rolled back: this image's migrate step succeeds without
+    touching the schema, so the API and worker start on it (check_schema accepts k + 1)."""
+    assert migrate(scratch_database, directory=probe_migrations(tmp_path)) == [2]
+
+    assert migrate(scratch_database) == []
+    assert check_schema(scratch_database) == 2
+    assert column_exists(scratch_database)
+
+
+def test_schema_two_ahead_is_refused_by_migrate(scratch_database, tmp_path):
+    directory = probe_migrations(tmp_path)
+    (directory / "0003_more.sql").write_text("ALTER TABLE cases ADD COLUMN more integer;\n")
+    assert migrate(scratch_database, directory=directory) == [2, 3]
+
+    with pytest.raises(SchemaMismatch, match="schema version 3"):
+        migrate(scratch_database)

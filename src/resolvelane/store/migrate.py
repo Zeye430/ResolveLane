@@ -100,9 +100,13 @@ def migrate(database: Database, lock_timeout_s: float = DEFAULT_LOCK_TIMEOUT_S,
                                       name text NOT NULL,
                                       applied_at timestamptz NOT NULL DEFAULT now())""")
             current = applied_version(connection) or 0
-            if current > len(pending_files):
+            # One ahead is a rolled-back release: this code runs on it (check_schema), so apply nothing.
+            if current > len(pending_files) + 1:
                 raise SchemaMismatch(f"The database has schema version {current}; this code knows migrations up "
-                                     f"to {len(pending_files)}")
+                                     f"to {len(pending_files)} and runs on {len(pending_files) + 1}")
+            if current == len(pending_files) + 1 and not quiet:
+                logger.warning("migrate_skipped schema_version=%d supported=%d (a newer release applied it)",
+                               current, len(pending_files))
             for migration in pending_files[current:]:
                 with connection.transaction():
                     connection.execute(migration.sql)
