@@ -79,7 +79,7 @@ def load_llm_provider(environ: Mapping[str, str] = os.environ) -> LLMProvider | 
 
 # --- token usage and cost ---------------------------------------------------------------------
 
-PURPOSES = ("recognition", "reply", "summary", "judge")
+PURPOSES = ("recognition", "reply", "summary", "judge", "reason_classification")
 PRICE_KINDS = ("input", "output", "cache_read", "cache_write")
 
 

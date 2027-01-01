@@ -186,13 +186,23 @@ def reply(cases: CaseStore, agent_id: str, case_id: str, text: str, key: str | N
     return _act(cases, agent_id, case_id, "reply", {"text": text}, key, change)
 
 
-def resolve(cases: CaseStore, agent_id: str, case_id: str, note: str, key: str | None = None) -> DeskResult:
-    """Close the case. The note is internal; a later customer message reopens the case."""
+def resolve(cases: CaseStore, agent_id: str, case_id: str, note: str, key: str | None = None,
+            close_workflows=None) -> DeskResult:
+    """Close the case. The note is internal; a later customer message reopens the case.
+    ``close_workflows(case_id)`` (the orchestrator's close_case) runs in the same unit of work and
+    refuses while a workflow waits on a command, an effect or an approval."""
     def change(case: Case, now) -> DeskResult:
         if case.status is CaseStatus.RESOLVED:
             raise CaseResolved
         if open_refund(case.refunds) is not None:
             raise RefundConflict("Approve or reject the refund proposal before resolving the case")
+        if close_workflows is not None:
+            from resolvelane.orchestrator.engine import CaseHasOpenCommand
+            try:
+                close_workflows(case.case_id)
+            except CaseHasOpenCommand as error:
+                raise RefundConflict(f"This case is waiting on {', '.join(error.blockers)}; it can close once "
+                                     "that finishes") from None
         case.move_to(CaseStatus.RESOLVED, now, "support_agent", agent_id, note)
         logger.info("case_status case=%s status=resolved agent=%s", case.case_id, agent_id)
         return _counts(case)

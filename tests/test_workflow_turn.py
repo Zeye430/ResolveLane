@@ -199,3 +199,72 @@ def test_a_retried_turn_applies_its_events_once(store):
     key = chat.workflows(first.case_id)["missing_items"].key
     assert len(chat.orchestrator.workflows.transitions(key)) == 1
     assert len(chat.orchestrator.workflows.signals(first.case_id)) == 1
+
+
+# --- the HTTP surface -------------------------------------------------------------------------
+
+TOKENS = {"test-token-demo-customer-102-xxxxxxxx": {"subject_id": "demo-customer-102", "role": "customer"},
+          "test-token-demo-customer-103-xxxxxxxx": {"subject_id": "demo-customer-103", "role": "customer"},
+          "test-token-demo-agent-301-xxxxxxxxxxx": {"subject_id": "demo-agent-301", "role": "support_agent"}}
+
+
+class Api:
+    def __init__(self, store, monkeypatch):
+        from fastapi.testclient import TestClient
+
+        from resolvelane.access import TokenRegistry
+        from resolvelane.api import create_app
+        from resolvelane.settings import Settings
+
+        monkeypatch.setenv("RESOLVELANE_WORKFLOW_AGENT", "scripted")
+        self.app = create_app(TokenRegistry(TOKENS), case_store=store, settings=Settings.from_env())
+        self.client = TestClient(self.app)
+        self.desk = self.app.state.workflows
+
+    def __call__(self, method, path, who="demo-customer-102", expect=200, **kwargs):
+        token = next(token for token, account in TOKENS.items() if account["subject_id"] == who)
+        response = self.client.request(method, path, headers={"Authorization": f"Bearer {token}"}, **kwargs)
+        assert response.status_code == expect, response.text
+        return response.json()
+
+
+def test_the_missing_items_flow_over_http(store, monkeypatch):
+    fixture_order(store)
+    api = Api(store, monkeypatch)
+    turn = api("POST", "/api/v1/chat", json={"message": "my burger wasn't in the bag", "reason": "missing_items"})
+    case_id = turn["case_id"]
+    [workflow] = api("GET", f"/api/v1/cases/{case_id}/workflows")["workflows"]
+    assert (workflow["state"], workflow["form"], workflow["order_id"]) == (
+        "collect_items", "missing_items_form", "demo-order-2204")
+    assert turn["reply"] == workflow["reply"]
+    api("GET", f"/api/v1/cases/{case_id}/workflows", who="demo-customer-103", expect=404)
+
+    form = f"/api/v1/cases/{case_id}/workflows/missing_items/1/form"
+    api("POST", form, json={"form_id": str(uuid.uuid4()), "items": [{"item_id": "pizza", "quantity": 1}]},
+        expect=409)
+    api("POST", form, who="demo-customer-103", expect=404,
+        json={"form_id": str(uuid.uuid4()), "items": [{"item_id": "burger", "quantity": 1}]})
+    after = api("POST", form, json={"form_id": str(uuid.uuid4()), "items": [{"item_id": "burger", "quantity": 1}]})
+    assert after["state"] == "remedy_pending"
+
+    # The desk cannot resolve the case while the credit is in flight (A16.3).
+    resolve = f"/api/v1/support/cases/{case_id}/resolution"
+    api("POST", resolve, who="demo-agent-301", json={"note": "done"}, expect=409)
+    effects = InMemoryEffects()
+    JobRunner(api.desk.orchestrator, effects=effects).run_until_idle()
+    assert api("GET", f"/api/v1/cases/{case_id}/workflows")["workflows"][0]["state"] == "remedy_issued"
+    assert [(r.rung, r.amount_minor) for r in effects.effects()] == [("credit", 650)]
+    api("POST", resolve, who="demo-agent-301", json={"note": "done"})
+
+
+def test_buttons_and_order_selection_over_http(store, monkeypatch):
+    fixture_order(store)
+    project(store, snapshot("demo-order-2206"))
+    api = Api(store, monkeypatch)
+    turn = api("POST", "/api/v1/chat", json={"message": "my burger wasn't in the bag"})
+    base = f"/api/v1/cases/{turn['case_id']}/workflows/missing_items/1"
+    assert api("GET", f"/api/v1/cases/{turn['case_id']}/workflows")["workflows"][0]["state"] == "identify_order"
+    api("POST", f"{base}/order", json={"order_id": "demo-order-9999"}, expect=404)
+    assert api("POST", f"{base}/order", json={"order_id": "demo-order-2204"})["state"] == "collect_items"
+    api("POST", f"{base}/actions", json={"action": "explode", "action_id": "a"}, expect=422)
+    api("POST", "/api/v1/chat", json={"message": "hi", "reason": "refund_me"}, expect=422)

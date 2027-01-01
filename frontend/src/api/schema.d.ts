@@ -38,6 +38,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cases/{case_id}/workflows": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The case's reason workflows and what each waits for */
+        get: operations["list_workflows_api_v1_cases__case_id__workflows_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cases/{case_id}/workflows/{reason}/{instance}/actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Press one of the workflow's buttons */
+        post: operations["press_workflow_action_api_v1_cases__case_id__workflows__reason___instance__actions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cases/{case_id}/workflows/{reason}/{instance}/form": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Submit the claim form: the items, picked from the order */
+        post: operations["submit_workflow_form_api_v1_cases__case_id__workflows__reason___instance__form_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cases/{case_id}/workflows/{reason}/{instance}/order": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Say which order the request is about */
+        post: operations["select_workflow_order_api_v1_cases__case_id__workflows__reason___instance__order_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/chat": {
         parameters: {
             query?: never;
@@ -388,6 +456,11 @@ export interface components {
             message: string;
             /** Order Id */
             order_id?: string | null;
+            /**
+             * Reason
+             * @description The contact reason the customer picked, if any; it is used before any classification
+             */
+            reason?: ("where_is_my_order" | "late" | "never_arrived" | "missing_items" | "wrong_items" | "quality_damage" | "cancellation" | "order_change" | "courier_problem" | "allergy_safety" | "payment_question" | "account" | "human_request") | null;
         };
         /** ChatResponse */
         ChatResponse: {
@@ -427,6 +500,24 @@ export interface components {
             title: string;
             /** Version */
             version: number;
+        };
+        /** ClaimFormItem */
+        ClaimFormItem: {
+            /** Item Id */
+            item_id: string;
+            /** Quantity */
+            quantity: number;
+        };
+        /** ClaimFormRequest */
+        ClaimFormRequest: {
+            /**
+             * Form Id
+             * Format: uuid
+             * @description Chosen by the client; a retried submission with the same ID applies once
+             */
+            form_id: string;
+            /** Items */
+            items: components["schemas"]["ClaimFormItem"][];
         };
         /**
          * CustomerOrderView
@@ -1153,6 +1244,11 @@ export interface components {
              */
             note: string;
         };
+        /** SelectOrderRequest */
+        SelectOrderRequest: {
+            /** Order Id */
+            order_id: string;
+        };
         /** SupportActionResponse */
         SupportActionResponse: {
             /** Case Id */
@@ -1265,6 +1361,52 @@ export interface components {
             /** Error Type */
             type: string;
         };
+        /** WorkflowActionRequest */
+        WorkflowActionRequest: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "cancel" | "confirm_change" | "partial_refund" | "ask_for_review" | "dispute" | "account_change" | "done";
+            /**
+             * Action Id
+             * @description Chosen by the client; a retried press with the same ID applies once
+             */
+            action_id: string;
+        };
+        /** WorkflowListView */
+        WorkflowListView: {
+            /** Workflows */
+            workflows: components["schemas"]["WorkflowView"][];
+        };
+        /** WorkflowView */
+        WorkflowView: {
+            /**
+             * Actions
+             * @description The buttons the customer can press in this state
+             */
+            actions: string[];
+            /**
+             * Form
+             * @description The form to show the customer, while the workflow waits for it
+             */
+            form: string | null;
+            /** Instance */
+            instance: number;
+            /** Order Id */
+            order_id: string | null;
+            /** Reason */
+            reason: string;
+            /**
+             * Reply
+             * @description What the assistant says in this state
+             */
+            reply: string | null;
+            /** State */
+            state: string;
+            /** Terminal */
+            terminal: boolean;
+        };
     };
     responses: never;
     parameters: never;
@@ -1372,6 +1514,331 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    list_workflows_api_v1_cases__case_id__workflows_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowListView"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The case, workflow or order does not exist, or belongs to another customer */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The input does not match the records */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    press_workflow_action_api_v1_cases__case_id__workflows__reason___instance__actions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                case_id: string;
+                reason: "where_is_my_order" | "late" | "never_arrived" | "missing_items" | "wrong_items" | "quality_damage" | "cancellation" | "order_change" | "courier_problem" | "allergy_safety" | "payment_question" | "account" | "human_request";
+                instance: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkflowActionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowView"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The case, workflow or order does not exist, or belongs to another customer */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The input does not match the records */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    submit_workflow_form_api_v1_cases__case_id__workflows__reason___instance__form_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                case_id: string;
+                reason: "where_is_my_order" | "late" | "never_arrived" | "missing_items" | "wrong_items" | "quality_damage" | "cancellation" | "order_change" | "courier_problem" | "allergy_safety" | "payment_question" | "account" | "human_request";
+                instance: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClaimFormRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowView"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The case, workflow or order does not exist, or belongs to another customer */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The input does not match the records */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    select_workflow_order_api_v1_cases__case_id__workflows__reason___instance__order_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description A unique value per request, such as a UUID. Retrying with the same key and body returns the original response instead of applying the request again. */
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                case_id: string;
+                reason: "where_is_my_order" | "late" | "never_arrived" | "missing_items" | "wrong_items" | "quality_damage" | "cancellation" | "order_change" | "courier_problem" | "allergy_safety" | "payment_question" | "account" | "human_request";
+                instance: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SelectOrderRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowView"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The case, workflow or order does not exist, or belongs to another customer */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The input does not match the records */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

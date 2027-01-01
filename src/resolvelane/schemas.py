@@ -4,6 +4,7 @@ Responses use dedicated view models instead of domain objects, so fields added t
 domain later are not exposed unless they are added here deliberately.
 """
 
+import uuid
 from datetime import datetime
 from typing import Literal
 
@@ -12,6 +13,11 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from resolvelane.domain.case import CaseStatus, Issue, MessageRole
 from resolvelane.domain.delivery import DeliveryEventType, OrderStatus
 from resolvelane.domain.refund import PaymentStatus, RefundStatus
+from resolvelane.orchestrator.classifier import REASONS
+from resolvelane.orchestrator.inputs import ACTIONS
+
+ReasonName = Literal[REASONS]
+ActionName = Literal[tuple(ACTIONS)]
 
 
 class _View(BaseModel):
@@ -81,6 +87,8 @@ class ChatRequest(_Request):
     order_id: str | None = Field(default=None, min_length=1, max_length=64)
     case_id: str | None = Field(default=None, min_length=1, max_length=64,
                                 description="Continue an existing case; omit to start a new one")
+    reason: ReasonName | None = Field(default=None, description="The contact reason the customer picked, if any; "
+                                                                 "it is used before any classification")
 
 
 class ChatResponse(BaseModel):
@@ -436,3 +444,40 @@ class EvalScenarioView(_View):
 class EvalReportView(EvalRunView):
     scenarios: list[EvalScenarioView] = Field(default=[], description="The scenarios' descriptions, when recorded")
     turns: list[EvalTurnView]
+
+
+# --- reason workflows ------------------------------------------------------------------------
+
+class WorkflowView(_View):
+    reason: str
+    instance: int
+    state: str
+    terminal: bool
+    order_id: str | None
+    form: str | None = Field(description="The form to show the customer, while the workflow waits for it")
+    actions: list[str] = Field(description="The buttons the customer can press in this state")
+    reply: str | None = Field(description="What the assistant says in this state")
+
+
+class WorkflowListView(BaseModel):
+    workflows: list[WorkflowView]
+
+
+class SelectOrderRequest(_Request):
+    order_id: str = Field(min_length=1, max_length=64)
+
+
+class ClaimFormItem(_Request):
+    item_id: str = Field(min_length=1, max_length=64)
+    quantity: int = Field(ge=1, le=99)
+
+
+class ClaimFormRequest(_Request):
+    form_id: uuid.UUID = Field(description="Chosen by the client; a retried submission with the same ID applies once")
+    items: list[ClaimFormItem] = Field(min_length=1, max_length=50)
+
+
+class WorkflowActionRequest(_Request):
+    action: ActionName
+    action_id: str = Field(min_length=1, max_length=128, description="Chosen by the client; a retried press "
+                                                                     "with the same ID applies once")
