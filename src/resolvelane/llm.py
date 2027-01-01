@@ -209,9 +209,30 @@ def record(purpose: str, model: str, usage: Usage) -> None:
         meter.calls.append(Call(purpose, model, usage))
 
 
+def _without_nul(value):
+    """The value with U+0000 removed from every string, as the character and as the JSON escape a
+    model may write inside a JSON answer. Postgres text and jsonb cannot hold it."""
+    if isinstance(value, str):
+        return value.replace("\x00", "").replace("\\u0000", "")
+    if isinstance(value, dict):
+        return {key: _without_nul(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_without_nul(item) for item in value]
+    return value
+
+
+def _strip_nul(response) -> None:
+    for block in getattr(response, "content", None) or ():
+        if isinstance(getattr(block, "text", None), str):
+            block.text = _without_nul(block.text)
+        if isinstance(getattr(block, "input", None), dict):
+            block.input = _without_nul(block.input)
+
+
 def create_message(client: anthropic.Anthropic, purpose: str, **request):
     """client.messages.create, recording the tokens of the answer. A call that fails gets no answer,
-    so nothing is recorded; the provider's bill is the authority on those."""
+    so nothing is recorded; the provider's bill is the authority on those. NUL characters are removed
+    from the answer, so what the model wrote can always be stored."""
     from resolvelane.tracing import tracer
 
     # A span naming why the model was called. The Anthropic SDK's own span inside it is the
@@ -227,4 +248,5 @@ def create_message(client: anthropic.Anthropic, purpose: str, **request):
         if (cost := cost_of(request["model"], usage)) is not None:
             span.set_attribute("resolvelane.llm.cost_usd", cost)
     record(purpose, request["model"], usage)
+    _strip_nul(response)
     return response

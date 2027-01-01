@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query, Request, Response
+from fastapi.responses import JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST
 from pydantic import BaseModel
 
@@ -153,6 +154,13 @@ def create_app(token_registry: TokenRegistry | None = None, order_source: OrderS
     app.state.payments = (load_payment_dispatcher(app.state.case_store, app.state.payment_provider)
                           if settings.api_dispatches_payments else None)
     app.state.evaluation_reports = evaluation_reports if evaluation_reports is not None else load_report_store()
+
+    @app.middleware("http")
+    async def refuse_nul_in_paths(request: Request, call_next):
+        # IDs are Postgres text, which cannot hold U+0000, so no case, order or refund has such an ID.
+        if "\x00" in request.url.path:
+            return JSONResponse({"detail": "Not found"}, status_code=404)
+        return await call_next(request)
 
     @app.middleware("http")
     async def measure(request: Request, call_next):
