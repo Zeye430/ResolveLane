@@ -133,6 +133,9 @@ jobs:
           curl --fail --silent --show-error http://127.0.0.1:8080/demo-accounts.json > /dev/null
           curl --fail --silent --show-error http://127.0.0.1:8080/ | grep --quiet 'id="root"'
           python3 scripts/compose_smoke.py
+      - name: The P1 fixture end to end
+        # order-sim -> Kafka -> consumer -> chat and form -> worker -> payment-sim's wallet stub.
+        run: python3 scripts/compose_p1_e2e.py
       - name: Two API and two worker containers
         run: |
           scripts/scale.sh 2
