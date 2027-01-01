@@ -28,7 +28,7 @@ from resolvelane.evaluation.reports import REGRESSION_TOLERANCE, REPORT_ID, Repo
 from resolvelane.refunds import RefundInvalid, RefundProposal, payment_state
 from resolvelane.settings import Settings
 from resolvelane.store import CaseStore, load_case_store
-from resolvelane.tracing import configure_tracing
+from resolvelane.tracing import TraceMiddleware, configure_tracing
 from resolvelane.schemas import (CaseListView, CaseView, ChatRequest, ChatResponse, CitationView, CustomerOrderView,
                                  CustomerRefundView, ErrorResponse, EvalReportListView,
                                  EvalReportView, OrderListView, PrincipalView, QueuePageView, RefundActionResponse,
@@ -167,6 +167,9 @@ def create_app(token_registry: TokenRegistry | None = None, order_source: OrderS
             route = getattr(request.scope.get("route"), "path", "unmatched")
             metrics.HTTP_REQUESTS.labels(route, request.method, str(status)).inc()
             metrics.HTTP_SECONDS.labels(route).observe(time.perf_counter() - started)
+
+    # Outermost, so every log line and span of a request, including the metrics above, has its trace ID.
+    app.add_middleware(TraceMiddleware)
 
     @app.get("/health", response_model=HealthResponse, tags=["Health"])
     def health() -> HealthResponse:

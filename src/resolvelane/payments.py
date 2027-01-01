@@ -35,6 +35,7 @@ from datetime import datetime, timedelta
 from typing import Protocol
 
 from resolvelane import metrics
+from resolvelane.logs import trace_context
 from resolvelane.store import CaseStore
 from resolvelane.store.cases import case_key
 from resolvelane.domain.case import Case, CaseMessage, CaseStatus, MessageRole
@@ -156,11 +157,12 @@ def send_due(cases: CaseStore, provider: PaymentProvider, limit: int = 20) -> in
     """Attempt every payment that is due; returns how many were attempted."""
     attempted = 0
     for case_id, payment_id in cases.due_payments(cases.clock(), limit):
-        claim = _claim(cases, case_id, payment_id)
-        if claim is None:
-            continue
-        result, error = _ask(provider, claim)
-        _record(cases, claim, result, error)
+        with trace_context():  # each attempt's log lines share a trace ID
+            claim = _claim(cases, case_id, payment_id)
+            if claim is None:
+                continue
+            result, error = _ask(provider, claim)
+            _record(cases, claim, result, error)
         attempted += 1
     return attempted
 

@@ -135,7 +135,7 @@ def smoke(base: str) -> None:
                                                        "order_id": "demo-order-1001"},
                           headers={"Authorization": f"Bearer {CUSTOMER}", "Idempotency-Key": "fresh-install-1"},
                           timeout=10)
-    assert response.status_code == 200
+    assert response.status_code == 200 and len(response.headers["X-Trace-ID"]) == 32
     case_id = response.json()["case_id"]
     queue = call("GET", "/api/v1/support/cases?status=needs_review", AGENT).json()
     assert [entry["case_id"] for entry in queue["cases"]] == [case_id]
