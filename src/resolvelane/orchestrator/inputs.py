@@ -9,7 +9,7 @@ the input's own ID, so a retried submission or press applies once.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from resolvelane.domain.workflow import ClaimForm, Event, Transitioned, WorkflowKey, event_id_for
 from resolvelane.orchestrator.engine import Orchestrator
@@ -121,7 +121,7 @@ def staff_close(orchestrator: Orchestrator, key: WorkflowKey, staff_id: str, act
 
 
 def command_result(orchestrator: Orchestrator, key: WorkflowKey, kind: str, command_id: str, outcome: str,
-                   payload: dict | None = None, at: datetime | None = None) -> list[Transitioned]:
+                   payload: dict | None = None) -> list[Transitioned]:
     """The outcome of an effect, recorded by the worker that ran it."""
     return orchestrator.deliver(key, Event(kind, "command_result", event_id_for("result", command_id, outcome),
                                            dict(payload or {}), actor="system:worker"))

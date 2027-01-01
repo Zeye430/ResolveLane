@@ -12,7 +12,6 @@ write then (``step.dry_run``); the commit evaluates them again under the locks.
 
 from __future__ import annotations
 
-import uuid
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from functools import cache
@@ -398,7 +397,3 @@ def page_lead_once(step: "Step") -> None:
 @action
 def page_orders_once(step: "Step") -> None:
     _once(step, "page_orders_once", "orders", "order command unanswered")
-
-
-def new_request_id() -> uuid.UUID:
-    return uuid.uuid4()

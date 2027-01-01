@@ -67,3 +67,17 @@ JSON line, trace IDs over HTTP and per payment attempt, spans, settings),
 `test_simulators.py` (llm-sim, payment-sim, order-sim, the worker), two in
 `test_case_store.py` (a database without a schema is refused; only `postgresql://` URLs), and
 the two self-approval tests.
+
+## Changed in P1
+
+P1 adds migration `0002` (the reason workflows). No v1 test changed its behaviour:
+
+- `test_case_store.py::test_migrating_again_applies_nothing` now expects the schema version to
+  be the highest migration file's number (2), not 1.
+- `test_migrations.py` reads the current version from the migration files
+  (`supported_version()`) instead of assuming the baseline is the newest, so the P0 expand and
+  rollback tests keep testing "one ahead" as migrations are added.
+- `test_store.py`: the list of case tables includes the P1 tables, and the static check that
+  every case write holds `write(case_key)` accepts `require_case_lock(case_id)` as well.
+- The chat turn's idempotency fingerprint includes the new optional `reason` only when it is
+  set, so receipts stored before P1 still replay.
