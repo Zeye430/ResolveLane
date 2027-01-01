@@ -158,6 +158,46 @@ def test_two_workers_send_a_payment_once(scratch_database, reopen):
     assert payment.status.value == "succeeded" and payment.attempts == 1
 
 
+def test_two_processes_cannot_approve_refunds_beyond_the_order_cap(scratch_database, reopen, monkeypatch):
+    """Two agents approve refunds of the same wraps in two cases of one order at the same moment.
+    The order lock makes the second approval price against the first: one is approved, one conflicts."""
+    first, second = two_processes(scratch_database, reopen)
+    both_wraps = RefundProposal((("item-1", 2),), False, "Both wraps missing")
+    refunds = []
+    for _ in range(2):
+        case = first.new_case("demo-customer-101")
+        case.order_id = "demo-order-1001"
+        first.commit(case)
+        refunds.append(support_desk.propose_refund(first, ORDERS_SOURCE, "demo-agent-301", case.case_id, both_wraps))
+
+    real_price = support_desk.price_refund
+
+    def price_then_pause(*args):
+        priced = real_price(*args)
+        time.sleep(0.5)  # the other approval runs now: without the order lock it prices the same cap
+        return priced
+
+    monkeypatch.setattr(support_desk, "price_refund", price_then_pause)
+    barrier, outcomes = threading.Barrier(2), []
+
+    def approve(store, refund):
+        barrier.wait(5)
+        try:
+            support_desk.approve_refund(store, ORDERS_SOURCE, "demo-agent-302", refund.refund_id, 1)
+            outcomes.append("approved")
+        except support_desk.RefundConflict:
+            outcomes.append("conflict")
+
+    threads = [threading.Thread(target=approve, args=pair) for pair in zip((first, second), refunds)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sorted(outcomes) == ["approved", "conflict"]
+    assert sum(line.quantity for refund in first.approved_refunds("demo-order-1001")
+               for line in refund.lines) == 2
+
+
 def test_sql_drivers_are_imported_only_in_the_store():
     offenders = []
     for path in SRC.rglob("*.py"):
