@@ -219,7 +219,7 @@ class Api:
         monkeypatch.setenv("RESOLVELANE_WORKFLOW_AGENT", "scripted")
         self.app = create_app(TokenRegistry(TOKENS), case_store=store, settings=Settings.from_env())
         self.client = TestClient(self.app)
-        self.desk = self.app.state.workflows
+        self.desk = WorkflowDesk(Orchestrator(store, Ports(JobRemedies(JobStore(store)))))
 
     def __call__(self, method, path, who="demo-customer-102", expect=200, **kwargs):
         token = next(token for token, account in TOKENS.items() if account["subject_id"] == who)
