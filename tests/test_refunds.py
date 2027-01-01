@@ -234,6 +234,26 @@ def test_approval_tells_the_customer_and_is_final(desk):
     desk.reject(refund_id, 1, expect=409)
 
 
+def test_an_agent_cannot_approve_their_own_proposal(desk):
+    """Separation of duties (v2, P0): the approver is never the author of the approved version."""
+    case_id = desk.chat("Where is my order?")["case_id"]
+    refund = desk.propose(case_id)
+    assert desk.approve(refund["refund_id"], 1, expect=403) == {
+        "detail": "You wrote this version of the refund; another support agent must approve it"}
+    stored = desk.store.get(case_id).refunds[0]
+    assert stored.status.value == "proposed" and stored.payment is None
+    assert desk.approve(refund["refund_id"], 1, agent="demo-agent-302")["status"] == "approved"
+
+
+def test_an_agent_cannot_approve_their_own_revision(desk):
+    case_id = desk.chat("One of my wraps is missing.", proposal=ask())["case_id"]
+    refund_id = desk.refund(case_id)["refund_id"]
+    desk.revise(refund_id, 1, (("item-1", 2),), agent="demo-agent-302")
+    desk.approve(refund_id, 2, agent="demo-agent-302", expect=403)
+    # The author of the version decides who may approve: 301 wrote no version of this refund.
+    assert desk.approve(refund_id, 2)["amount_minor"] == 1900
+
+
 def test_rejection_is_internal(desk):
     case_id = desk.chat("One of my wraps is missing.", proposal=ask())["case_id"]
     refund_id = desk.refund(case_id)["refund_id"]

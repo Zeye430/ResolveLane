@@ -142,6 +142,7 @@ def smoke(base: str) -> None:
     refund = call("POST", f"/api/v1/support/cases/{case_id}/refunds", AGENT,
                   json={"items": [{"item_id": "item-1", "quantity": 1}], "include_delivery_fee": False,
                         "reason": "Restaurant confirmed"}).json()
+    call("POST", f"/api/v1/support/refunds/{refund['refund_id']}/approval", AGENT, expect=403, json={"version": 1})
     call("POST", f"/api/v1/support/refunds/{refund['refund_id']}/approval", APPROVER, json={"version": 1})
     for _ in range(50):
         refunds = call("GET", f"/api/v1/cases/{case_id}", CUSTOMER).json()["refunds"]

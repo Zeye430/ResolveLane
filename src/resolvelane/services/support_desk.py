@@ -14,7 +14,8 @@ refused unless that version is still the current one, so no one approves an amou
 have not seen. Approval prices the version again against the order's other approved
 refunds, tells the customer, and writes the refund's payment in the same transaction; the
 payment is sent to the provider afterwards (resolvelane.payments). A case with an undecided
-refund cannot be resolved.
+refund cannot be resolved. No agent approves a version they wrote themselves: a proposal by
+one agent is approved by another (separation of duties); assistant drafts need one agent.
 """
 
 import base64
@@ -61,6 +62,10 @@ class RefundNotFound(Exception):
 
 class RefundConflict(Exception):
     """The refund's current state does not allow the action; the message says why."""
+
+
+class SelfApproval(Exception):
+    """The agent wrote the version they tried to approve; another agent must approve it."""
 
 
 @dataclass(frozen=True)
@@ -276,6 +281,8 @@ def approve_refund(cases: CaseStore, orders: OrderSource, agent_id: str, refund_
     def change(case: Case, refund: Refund, now) -> None:
         _check_current(refund, version)
         approved = refund.current
+        if approved.author_role == "support_agent" and approved.author_id == agent_id:
+            raise SelfApproval
         # Refunds of one order are approved one at a time, in every process, so the caps hold.
         cases.lock(order_key(refund.order_id))
         # Another refund of the order may have been approved since this version was written.

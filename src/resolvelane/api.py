@@ -332,6 +332,9 @@ def create_app(token_registry: TokenRegistry | None = None, order_source: OrderS
             raise HTTPException(409, "This case is resolved") from None
         except support_desk.RefundConflict as error:
             raise HTTPException(409, str(error)) from None
+        except support_desk.SelfApproval:
+            raise HTTPException(403, "You wrote this version of the refund; another support agent must "
+                                     "approve it") from None
         except RefundInvalid as error:
             raise HTTPException(422, str(error)) from None
         except support_desk.IdempotencyKeyReused:
