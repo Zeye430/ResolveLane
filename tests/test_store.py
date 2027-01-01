@@ -198,6 +198,38 @@ def test_two_processes_cannot_approve_refunds_beyond_the_order_cap(scratch_datab
                for line in refund.lines) == 2
 
 
+def test_write_also_locks_the_case_row(scratch_database):
+    """Code that locks the case row with SELECT ... FOR UPDATE (the design's wording) and write()
+    exclude each other, in both directions."""
+    store = CaseStore(scratch_database)
+    case = store.new_case("demo-customer-101")
+    store.commit(case)
+    row_lock = "SELECT case_id FROM cases WHERE case_id = %s FOR UPDATE NOWAIT"
+
+    with store.write(case_key(case.case_id)), scratch_database.connect() as other:
+        with pytest.raises(psycopg.errors.LockNotAvailable):
+            other.execute(row_lock, (case.case_id,))
+
+    with scratch_database.connect() as other:
+        other.execute("BEGIN")
+        other.execute(row_lock, (case.case_id,))
+        inside, order = threading.Event(), []
+
+        def writer():
+            inside.set()
+            with store.write(case_key(case.case_id)):
+                order.append("write")
+
+        thread = threading.Thread(target=writer)
+        thread.start()
+        inside.wait(5)
+        time.sleep(0.3)
+        order.append("row lock released")
+        other.execute("COMMIT")
+        thread.join(5)
+    assert order == ["row lock released", "write"]
+
+
 def test_sql_drivers_are_imported_only_in_the_store():
     offenders = []
     for path in SRC.rglob("*.py"):

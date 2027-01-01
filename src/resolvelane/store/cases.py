@@ -12,7 +12,9 @@ same case take turns. ``read()`` gives a consistent snapshot without locks. Outs
 method runs in a short transaction of its own.
 
 Locks are taken in this order, never the reverse, so units of work cannot deadlock: receipt
-keys, then case keys, then order keys. Within one call the keys are sorted.
+keys, then case keys, then order keys. Within one call the keys are sorted. A case key also locks
+the case's row (``SELECT ... FOR UPDATE``) when it exists, so a writer that locks the row directly
+and one that goes through ``write()`` still take turns.
 """
 
 from __future__ import annotations
@@ -190,6 +192,10 @@ class CaseStore:
         for key in sorted(set(keys) - unit.locked):
             text = "\x1f".join((self.database.schema or "", *key))
             unit.connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (text,))
+            if key[0] == "1-case":
+                # The row too, once it exists, so code that locks the case row with SELECT ... FOR UPDATE
+                # and code that uses write() exclude each other.
+                unit.connection.execute("SELECT 1 FROM cases WHERE case_id = %s FOR UPDATE", (key[1],))
             unit.locked.add(key)
 
     @contextmanager
