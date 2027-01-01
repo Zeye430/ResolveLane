@@ -128,7 +128,8 @@ def _parse_cursor(cursor: str) -> tuple[datetime, str]:
         since = datetime.fromisoformat(position)
     except (ValueError, TypeError, binascii.Error):
         raise InvalidCursor from None
-    if since.tzinfo is None or not isinstance(case_id, str):  # positions are written in UTC
+    # Positions are written in UTC; case IDs are Postgres text, which cannot hold U+0000.
+    if since.tzinfo is None or not isinstance(case_id, str) or "\x00" in case_id:
         raise InvalidCursor
     return since, case_id
 

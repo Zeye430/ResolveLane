@@ -106,6 +106,12 @@ def test_well_formed_cursor_with_a_bad_position_is_rejected(desk, position):
                      params={"cursor": cursor}).json() == {"detail": "Invalid cursor"}
 
 
+def test_cursor_with_nul_in_its_case_id_is_rejected(desk):
+    cursor = base64.urlsafe_b64encode(json.dumps(["2026-01-15T18:00:00+00:00", "case-\u0000"]).encode()).decode()
+    assert desk.send("GET", "/api/v1/support/cases", "demo-agent-301", expect=400,
+                     params={"cursor": cursor}).json() == {"detail": "Invalid cursor"}
+
+
 def test_desk_is_for_support_agents_only(desk):
     case_id = desk.chat("One of my wraps is missing.")["case_id"]
     desk.send("GET", "/api/v1/support/cases", "demo-customer-101", expect=403)
