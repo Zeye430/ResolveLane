@@ -21,6 +21,8 @@ x-app: &app
     RESOLVELANE_REDIS_URL: redis://redis:6379/0
     RESOLVELANE_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     RESOLVELANE_LOG_FORMAT: json
+    # The kill switch: RESOLVELANE_PAYMENTS=paused in .env keeps approved refunds in the outbox.
+    RESOLVELANE_PAYMENTS: ${RESOLVELANE_PAYMENTS:-}
 
 x-healthcheck-http: &http-health
   test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"]
