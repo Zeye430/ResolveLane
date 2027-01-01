@@ -1,4 +1,5 @@
-"""The worker process: sends approved refunds from the outbox.
+"""The worker process: sends approved refunds from the outbox, and runs the job queue (workflow
+timers and events, screening, order commands and the P1 effect stubs; resolvelane.worker.jobs).
 
     python -m resolvelane.worker
 
@@ -10,7 +11,8 @@ mid-payment leaves a claim that expires and is reconciled with the provider firs
 Liveness: the worker touches a heartbeat file when it starts, after every payment and after every
 pass; the container's health check fails when it is older than 30 s. A payment takes at most about
 10 s (a lookup and a send, 5 s each), so a slow provider does not make a working worker look dead.
-A stop request (SIGTERM) is honoured between payments.
+A stop request (SIGTERM) is honoured between payments and between jobs. Jobs are claimed with
+``SKIP LOCKED`` and leases, so several workers share the queue.
 """
 
 from __future__ import annotations
@@ -33,8 +35,34 @@ logger = logging.getLogger("resolvelane.worker")
 HEARTBEAT = Path("/tmp/resolvelane-worker.heartbeat")
 
 
+JOB_POLL_SECONDS = 0.5
+JOB_ROUNDS = 10
+
+
+def job_runner(cases, settings: Settings):
+    """The job queue's handlers, wired to the simulators named in the settings."""
+    from resolvelane.llm import load_llm_provider
+    from resolvelane.orchestrator.classifier import LLMReasonTier, ReasonClassifier
+    from resolvelane.orchestrator.engine import Orchestrator
+    from resolvelane.orchestrator.ports import Ports
+    from resolvelane.orchestrator.stub_effects import HttpEffects, InMemoryEffects, JobRemedies
+    from resolvelane.services.workflow_turn import WorkflowDesk
+    from resolvelane.simulator.order_service import HttpOrderService
+    from resolvelane.store.jobs import JobStore
+    from resolvelane.worker.jobs import JobRunner
+
+    orchestrator = Orchestrator(cases, Ports(JobRemedies(JobStore(cases))))
+    llm = load_llm_provider()
+    classifier = ReasonClassifier(LLMReasonTier(llm.client, llm.model) if llm is not None else None)
+    desk = WorkflowDesk(orchestrator, classifier)
+    effects = HttpEffects(settings.payment_sim_url) if settings.payment_sim_url else InMemoryEffects()
+    order_service = HttpOrderService(settings.order_sim_url) if settings.order_sim_url else None
+    return JobRunner(orchestrator, effects=effects, order_service=order_service, screen=desk.screen)
+
+
 def run(stop: threading.Event, settings: Settings, heartbeat: Path = HEARTBEAT) -> None:
     cases = load_case_store(settings)
+    jobs = job_runner(cases, settings)
     if settings.payment_sim_url:
         from resolvelane.simulator.payment_service import HttpPaymentProvider
         provider = HttpPaymentProvider(settings.payment_sim_url)
@@ -45,14 +73,23 @@ def run(stop: threading.Event, settings: Settings, heartbeat: Path = HEARTBEAT) 
                 settings.payment_sim_url or "in-process")
     try:
         heartbeat.touch()
+        next_payments = 0.0
         while not stop.is_set():
-            if not paused:
+            if not paused and time.monotonic() >= next_payments:
                 try:
                     send_due(cases, provider, stop=stop, after_each=heartbeat.touch)
                 except Exception:
                     logger.exception("payment_dispatch_failed")
+                next_payments = time.monotonic() + POLL_SECONDS
+            try:
+                for _ in range(JOB_ROUNDS):   # then payments get their turn
+                    if stop.is_set() or not jobs.run_once():
+                        break
+                    heartbeat.touch()
+            except Exception:
+                logger.exception("job_pass_failed")
             heartbeat.touch()
-            stop.wait(POLL_SECONDS)
+            stop.wait(JOB_POLL_SECONDS)
     finally:
         cases.close()
         logger.info("worker_stopped")

@@ -38,3 +38,12 @@ def test_payments_are_on_by_default(tmp_path):
     config = compose_config(tmp_path)
 
     assert config["services"]["worker"]["environment"].get("RESOLVELANE_PAYMENTS", "") == ""
+
+
+def test_the_p1_services_are_wired(tmp_path):
+    services = compose_config(tmp_path)["services"]
+    assert services["order-sim"]["environment"]["RESOLVELANE_ORDER_SIM_PUBLISHES"] == "true"
+    assert services["consumer"]["environment"]["RESOLVELANE_ORDER_SIM_URL"] == "http://order-sim:8000"
+    assert services["worker"]["environment"]["RESOLVELANE_ORDER_SIM_URL"] == "http://order-sim:8000"
+    assert services["api"]["environment"]["RESOLVELANE_WORKFLOW_AGENT"] == "scripted"
+    assert "consumer" in (ROOT / "scripts" / "scale.sh").read_text()
