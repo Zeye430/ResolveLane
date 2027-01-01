@@ -33,7 +33,7 @@ from resolvelane.orchestrator.machine import EVENTS, Machine, load_reasons
 from resolvelane.orchestrator.ports import Ports
 from resolvelane.orchestrator.rules import ACTIONS, EFFECTS, GUARDS
 from resolvelane.store import CaseStore
-from resolvelane.store.cases import case_key
+from resolvelane.store.cases import case_key, order_key
 from resolvelane.store.jobs import JobStore
 from resolvelane.store.workflows import WorkflowStore
 
@@ -223,6 +223,16 @@ class Orchestrator:
         if sources is None or event.source not in sources:
             metrics.WORKFLOW_EVENTS.labels(key.reason, "refused").inc()
             raise EventRefused(f"{event.kind} cannot come from {event.source}")
+        order_id = event.payload.get("order_id") if event.kind == "order_identified" else None
+        if order_id:
+            # Receipt -> case -> order: hold the order while its projection is read and the
+            # workflow takes the order, so the consumer projecting an event for it either commits
+            # first (and this reads it) or waits and then finds this workflow open for the order.
+            with self.cases.write(order_key(str(order_id))):
+                return self._apply(key, event)
+        return self._apply(key, event)
+
+    def _apply(self, key: WorkflowKey, event: Event) -> list[Transitioned]:
         workflow = self.workflows.workflow(key, lock=True)
         if workflow is None:
             return [Transitioned(key, event.kind, "missing")]
