@@ -299,3 +299,86 @@ def test_rebuild_group_replays_the_topic_while_live_continues(store, kafka_boots
     assert OrderStatusStore(store).versions() == {2: len(orders)}
     rebuild.close()
     live.close()
+
+
+# --- review findings 1 and 10: nothing stops a partition for good, nothing is lost ----------------
+
+def test_a_nul_character_or_an_out_of_range_number_is_poison():
+    """Postgres cannot store U+0000 in text, a seq beyond bigint, or a shortage beyond integer:
+    the schema refuses them, so they go to the DLQ instead of failing at the database."""
+    shortage = {"item_id": "burger", "short_qty": 2**31}
+    for data in ({**snapshot(), "customer_id": "demo-customer-102\u0000"},
+                 {**snapshot(), "items": [{"item_id": "burger", "name": "Bur\u0000ger", "quantity": 1,
+                                           "unit_price_minor": 650}]},
+                 {**snapshot(), "seq": 2**63}, {**snapshot(), "packing_exceptions": [shortage]},
+                 {**snapshot(), "total_minor": 2**63}):
+        with pytest.raises(order_events.MalformedEvent):
+            parse_snapshot(json.dumps(data).encode())
+
+
+def test_a_database_data_error_dead_letters_the_event_and_the_partition_goes_on(store, kafka_bootstrap,
+                                                                                 kafka_topics, monkeypatch):
+    produce(kafka_bootstrap, kafka_topics[0], snapshot(seq=1, stage="placed"), snapshot(seq=2, stage="accepted"))
+    real_project = OrderStatusStore.project
+
+    def refuses_seq_1(self, **kwargs):
+        if kwargs["seq"] == 1:
+            raise psycopg.errors.UntranslatableCharacter("unsupported Unicode escape sequence")
+        return real_project(self, **kwargs)
+
+    monkeypatch.setattr(OrderStatusStore, "project", refuses_seq_1)
+    consumer = consumer_for(store, kafka_bootstrap, kafka_topics)
+    assert drain(consumer, 2) == ["dead_lettered", "projected"]
+    assert len(read_all(kafka_bootstrap, kafka_topics[1])) == 1
+    assert committed(consumer, kafka_topics[0]) == 2
+    consumer.close()
+
+
+@pytest.mark.parametrize("failure", ["malformed", "unreachable"])
+def test_a_failed_gap_fetch_projects_the_event_with_the_gap_marked(store, kafka_bootstrap, kafka_topics, failure):
+    """The healthy event is never dead-lettered for a bad fetch: it is projected, with the gap marked."""
+    import httpx
+
+    orch = orchestrator(store)
+    wismo_at(orch, store, snapshot(seq=3, stage="picked_up"))
+
+    def fetch(order_id):
+        if failure == "unreachable":
+            raise httpx.ConnectError("order service down")
+        return {"schema": "order-snapshot/1", "order_id": order_id}
+
+    produce(kafka_bootstrap, kafka_topics[0], snapshot(seq=5, stage="delivered"))
+    consumer = consumer_for(store, kafka_bootstrap, kafka_topics, fetch=fetch)
+    assert drain(consumer, 1) == ["projected"]
+    row = OrderStatusStore(store).get(ORDER)
+    assert (row.seq, row.stage, row.gap_after_seq) == (5, "delivered", 3)
+    assert read_all(kafka_bootstrap, kafka_topics[1], wait_s=2) == []
+    assert committed(consumer, kafka_topics[0]) == 1
+    consumer.close()
+
+
+def test_a_failed_dlq_write_reads_the_bad_event_again(store, kafka_bootstrap, kafka_topics, monkeypatch):
+    from resolvelane.events.consumer import DeadLetterFailed
+
+    poison = b"not json"
+    produce(kafka_bootstrap, kafka_topics[0], poison, snapshot(seq=1, stage="placed"))
+    monotonic = FakeMonotonic()
+    consumer = consumer_for(store, kafka_bootstrap, kafka_topics, monotonic=monotonic)
+    real, attempts = consumer._dead_letter, []
+
+    def unconfirmed_once(message, error):
+        attempts.append(message.offset())
+        if len(attempts) == 1:
+            raise DeadLetterFailed("no delivery report")
+        return real(message, error)
+
+    monkeypatch.setattr(consumer, "_dead_letter", unconfirmed_once)
+
+    def tick():
+        monotonic.now += 1.5
+
+    assert drain(consumer, 3, tick=tick) == ["paused", "dead_lettered", "projected"]
+    assert attempts == [0, 0]
+    assert [message.value() for message in read_all(kafka_bootstrap, kafka_topics[1])] == [poison]
+    assert committed(consumer, kafka_topics[0]) == 2
+    consumer.close()

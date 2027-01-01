@@ -25,7 +25,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
+import logging
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from resolvelane.domain.workflow import event_id_for
 from resolvelane.store import CaseStore
@@ -34,58 +36,72 @@ from resolvelane.store.jobs import JobStore
 from resolvelane.store.orders import OrderStatusStore
 from resolvelane.store.workflows import WorkflowStore
 
+logger = logging.getLogger("resolvelane.events.order_events")
+
 SCHEMA = "order-snapshot/1"
 TOPIC = "order-events"
 DLQ_TOPIC = "order-events.dlq"
 STAGES = ("placed", "accepted", "picked_up", "delivered")
 # Stage crossings that workflows react to, in the order they happen.
 CROSSINGS = (("picked_up", "picked_up"), ("delivered", "delivered"))
+# What the columns can hold: seq is a bigint, quantities are integers. Amounts stay far below
+# either; a larger number is a producer bug, refused here rather than failing at the database.
+MAX_SEQ = 2**63 - 1
+MAX_INT = 2**31 - 1
+MAX_MINOR = 10**12
 
 
-class SnapshotItem(BaseModel):
+class _Part(BaseModel):
+    """Postgres text cannot hold U+0000, so a string carrying it makes the event malformed."""
     model_config = ConfigDict(extra="forbid", frozen=True)
-    item_id: str = Field(min_length=1)
-    name: str = Field(min_length=1)
-    quantity: int = Field(gt=0, strict=True)
-    unit_price_minor: int = Field(ge=0, strict=True)
+
+    @field_validator("*")
+    @classmethod
+    def _no_nul(cls, value):
+        if isinstance(value, str) and "\x00" in value:
+            raise ValueError("text must not contain U+0000")
+        return value
 
 
-class TimelineEntry(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+class SnapshotItem(_Part):
+    item_id: str = Field(min_length=1, max_length=200)
+    name: str = Field(min_length=1, max_length=500)
+    quantity: int = Field(gt=0, le=MAX_INT, strict=True)
+    unit_price_minor: int = Field(ge=0, le=MAX_MINOR, strict=True)
+
+
+class TimelineEntry(_Part):
     stage: Literal["placed", "accepted", "picked_up", "delivered", "cancelled"]
     at: AwareDatetime
 
 
-class Payment(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+class Payment(_Part):
     state: Literal["authorized", "captured", "voided", "refunded"]
-    amount_minor: int = Field(ge=0, strict=True)
+    amount_minor: int = Field(ge=0, le=MAX_MINOR, strict=True)
 
 
-class PackingShortage(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-    item_id: str = Field(min_length=1)
-    short_qty: int = Field(gt=0, strict=True)
+class PackingShortage(_Part):
+    item_id: str = Field(min_length=1, max_length=200)
+    short_qty: int = Field(gt=0, le=MAX_INT, strict=True)
 
 
-class OrderSnapshot(BaseModel):
+class OrderSnapshot(_Part):
     """Version 1 of the order-service contract (owned by the orders team)."""
-    model_config = ConfigDict(extra="forbid", frozen=True)
     schema_: Literal["order-snapshot/1"] = Field(alias="schema")
     order_id: str = Field(min_length=1, max_length=200)
-    seq: int = Field(ge=1, strict=True)
+    seq: int = Field(ge=1, le=MAX_SEQ, strict=True)
     source_ts: AwareDatetime
     stage: Literal["placed", "accepted", "picked_up", "delivered", "cancelled"]
-    customer_id: str = Field(min_length=1)
-    merchant_id: str = Field(min_length=1)
+    customer_id: str = Field(min_length=1, max_length=200)
+    merchant_id: str = Field(min_length=1, max_length=200)
     currency: str = Field(pattern=r"^[A-Z]{3}$")
-    items: tuple[SnapshotItem, ...] = Field(min_length=1)
-    total_minor: int = Field(ge=0, strict=True)
+    items: tuple[SnapshotItem, ...] = Field(min_length=1, max_length=200)
+    total_minor: int = Field(ge=0, le=MAX_MINOR, strict=True)
     estimated_delivery_at: AwareDatetime
-    timeline: tuple[TimelineEntry, ...] = Field(min_length=1)
+    timeline: tuple[TimelineEntry, ...] = Field(min_length=1, max_length=50)
     payment: Payment
-    packing_exceptions: tuple[PackingShortage, ...] = ()
-    command_id: str | None = None
+    packing_exceptions: tuple[PackingShortage, ...] = Field(default=(), max_length=200)
+    command_id: str | None = Field(default=None, max_length=200)
     cancelled_by: Literal["customer", "platform", "merchant"] | None = None
 
     def to_json(self) -> dict:
@@ -149,11 +165,9 @@ class Projector:
         if gap and open_workflows and self.fetch is not None:
             # Outside any transaction: the order service may be slow. The fetched snapshot is at
             # least as new as the event, so transitions come from it.
-            fetched = self.fetch(order_id)
-            if fetched is not None:
-                current = parse_snapshot(fetched)
-                if current.seq >= snapshot.seq:
-                    snapshot, outcome = current, "gap_fetched"
+            current = self._fetch(order_id)
+            if current is not None and current.seq >= snapshot.seq:
+                snapshot, outcome = current, "gap_fetched"
         with self.cases.write(order_key(order_id)):
             result = self.orders.project(
                 order_id=order_id, projection_version=self.projection_version, seq=snapshot.seq, stage=snapshot.stage,
@@ -176,4 +190,16 @@ class Projector:
                                     "payment": snapshot.payment.model_dump()}},
                         dedup_key=f"order_event:{key}:{event_id}")
         return Applied(order_id, snapshot.seq, outcome, events, jobs)
+
+    def _fetch(self, order_id: str) -> OrderSnapshot | None:
+        """The order service's current snapshot, or None if it could not be had. A failed fetch
+        never holds up or dead-letters the healthy event: it is projected with the gap marked."""
+        try:
+            fetched = self.fetch(order_id)
+            return parse_snapshot(fetched) if fetched is not None else None
+        except MalformedEvent as error:
+            logger.warning("gap_fetch_malformed order=%s error=%s", order_id, str(error)[:200])
+        except Exception as error:  # the order service is down or slow: the gap stays marked
+            logger.warning("gap_fetch_failed order=%s error=%s", order_id, type(error).__name__)
+        return None
 

@@ -32,7 +32,7 @@ from confluent_kafka import Consumer, KafkaError, KafkaException, Message, Produ
 
 from resolvelane import metrics
 from resolvelane.events.order_events import DLQ_TOPIC, TOPIC, MalformedEvent, Projector, parse_snapshot
-from resolvelane.store import TRANSIENT_ERRORS, CaseStore
+from resolvelane.store import DATA_ERRORS, TRANSIENT_ERRORS, CaseStore
 
 logger = logging.getLogger("resolvelane.consumer")
 
@@ -93,22 +93,34 @@ class OrderEventConsumer:
         try:
             snapshot = parse_snapshot(message.value())
         except MalformedEvent as error:
-            self._dead_letter(message, str(error))
-            self._commit(message)
-            metrics.ORDER_EVENTS.labels("dead_lettered").inc()
-            return "dead_lettered"
+            return self._poison(message, str(error))
         try:
             applied = self.projector.apply(snapshot)
         except TRANSIENT as error:
-            self._pause(message, error)
-            metrics.ORDER_EVENTS.labels("paused").inc()
-            return "paused"
+            return self._paused(message, error)
+        except DATA_ERRORS as error:
+            # Valid by the schema but not storable (a value the columns refuse): poison as well.
+            return self._poison(message, f"{type(error).__name__}: {error}")
         self._commit(message)
         self.paused.pop((message.topic(), message.partition()), None)
         metrics.ORDER_EVENTS.labels(applied.outcome).inc()
         logger.info("order_event order=%s seq=%d outcome=%s events=%s jobs=%d", applied.order_id, applied.seq,
                     applied.outcome, ",".join(applied.events) or "-", applied.jobs)
         return applied.outcome
+
+    def _poison(self, message: Message, error: str) -> str:
+        try:
+            self._dead_letter(message, error)
+        except DeadLetterFailed as failed:
+            return self._paused(message, failed)  # read again, never committed past
+        self._commit(message)
+        metrics.ORDER_EVENTS.labels("dead_lettered").inc()
+        return "dead_lettered"
+
+    def _paused(self, message: Message, error: BaseException) -> str:
+        self._pause(message, error)
+        metrics.ORDER_EVENTS.labels("paused").inc()
+        return "paused"
 
     def _commit(self, message: Message) -> None:
         self.consumer.commit(message=message, asynchronous=False)
@@ -171,7 +183,7 @@ def run(stop: threading.Event, settings, heartbeat: Path = HEARTBEAT) -> None:
         while not stop.is_set():
             try:
                 consumer.poll_once(1.0)
-            except (KafkaException, DeadLetterFailed) as error:
+            except KafkaException as error:
                 logger.warning("consumer_error error=%s", error)
                 stop.wait(1)
             heartbeat.touch()
