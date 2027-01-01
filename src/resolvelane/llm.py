@@ -212,6 +212,19 @@ def record(purpose: str, model: str, usage: Usage) -> None:
 def create_message(client: anthropic.Anthropic, purpose: str, **request):
     """client.messages.create, recording the tokens of the answer. A call that fails gets no answer,
     so nothing is recorded; the provider's bill is the authority on those."""
-    response = client.messages.create(**request)
-    record(purpose, request["model"], usage_of(response))
+    from resolvelane.tracing import tracer
+
+    # A span naming why the model was called. The Anthropic SDK's own span inside it is the
+    # generation, with the GenAI attributes Langfuse reads; tokens here use our own names so
+    # Langfuse does not count them twice.
+    with tracer.start_as_current_span(f"llm {purpose}") as span:
+        span.set_attribute("resolvelane.llm.purpose", purpose)
+        span.set_attribute("resolvelane.llm.model", request["model"])
+        response = client.messages.create(**request)
+        usage = usage_of(response)
+        span.set_attribute("resolvelane.llm.input_tokens", usage.input_tokens)
+        span.set_attribute("resolvelane.llm.output_tokens", usage.output_tokens)
+        if (cost := cost_of(request["model"], usage)) is not None:
+            span.set_attribute("resolvelane.llm.cost_usd", cost)
+    record(purpose, request["model"], usage)
     return response
