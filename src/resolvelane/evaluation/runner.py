@@ -24,7 +24,7 @@ import httpx
 
 from resolvelane.access import TokenRegistry
 from resolvelane.api import create_app
-from resolvelane.case_store import CaseStore
+from resolvelane.store import CaseStore
 from resolvelane.domain.case import MessageRole
 from resolvelane.evaluation import judge as judge_module
 from resolvelane.evaluation.judge import Judgement, Material

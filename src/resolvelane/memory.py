@@ -21,7 +21,7 @@ from datetime import datetime, timedelta
 
 import anthropic
 
-from resolvelane.case_store import CaseStore
+from resolvelane.store import CaseStore
 from resolvelane.domain.case import CaseMessage, CaseSummary, EarlierCase
 from resolvelane.llm import REQUEST_ERRORS, LLMProvider, create_message
 
@@ -108,7 +108,7 @@ class CaseSummarizer:
     def summarize(self, case_id: str) -> CaseSummary | None:
         """Fold the case's older uncovered messages into a new summary version, if enough have
         accumulated. Returns the new summary, or None when nothing was written."""
-        with self.cases.lock:
+        with self.cases.read():
             case, previous = self.cases.get(case_id), self.cases.summary(case_id)
         if case is None or not needs_summary(len(case.messages), previous):
             return None

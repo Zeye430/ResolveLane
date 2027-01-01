@@ -35,7 +35,8 @@ from datetime import datetime, timedelta
 from typing import Protocol
 
 from resolvelane import metrics
-from resolvelane.case_store import CaseStore
+from resolvelane.store import CaseStore
+from resolvelane.store.cases import case_key
 from resolvelane.domain.case import Case, CaseMessage, CaseStatus, MessageRole
 from resolvelane.domain.refund import FINAL_PAYMENT_STATUSES, Payment, PaymentStatus, Refund
 from resolvelane.refunds import describe, money
@@ -76,7 +77,7 @@ def _find(case: Case, payment_id: str) -> tuple[Refund, Payment]:
 
 
 def _claim(cases: CaseStore, case_id: str, payment_id: str) -> _Claim | None:
-    with cases.lock:
+    with cases.write(case_key(case_id)):
         case = cases.get(case_id)
         _, payment = _find(case, payment_id)
         now = cases.clock()
@@ -114,7 +115,7 @@ def _to_review(case: Case, now: datetime, note: str) -> None:
 
 
 def _record(cases: CaseStore, claim: _Claim, result: ProviderRefund | None, error: str) -> PaymentStatus:
-    with cases.lock:
+    with cases.write(case_key(claim.case_id)):
         case = cases.get(claim.case_id)
         refund, payment = _find(case, claim.payment.payment_id)
         now = cases.clock()

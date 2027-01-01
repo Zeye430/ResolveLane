@@ -1,0 +1,113 @@
+column case_messages.author_id text null default=None
+column case_messages.case_id text not null default=None
+column case_messages.citations jsonb not null default=None
+column case_messages.role text not null default=None
+column case_messages.sent_at timestamp with time zone not null default=None
+column case_messages.seq integer not null default=None
+column case_messages.text text not null default=None
+column case_messages.trace jsonb null default=None
+column case_summaries.case_id text not null default=None
+column case_summaries.covers integer not null default=None
+column case_summaries.created_at timestamp with time zone not null default=None
+column case_summaries.text text not null default=None
+column case_summaries.version integer not null default=None
+column case_transitions.actor_id text null default=None
+column case_transitions.actor_role text not null default=None
+column case_transitions.at timestamp with time zone not null default=None
+column case_transitions.case_id text not null default=None
+column case_transitions.from_status text not null default=None
+column case_transitions.note text not null default=None
+column case_transitions.seq integer not null default=None
+column case_transitions.to_status text not null default=None
+column cases.case_id text not null default=None
+column cases.created_at timestamp with time zone not null default=None
+column cases.customer_id text not null default=None
+column cases.issues jsonb not null default=None
+column cases.order_id text null default=None
+column cases.pending_issues jsonb not null default=None
+column cases.review_notes jsonb not null default=None
+column cases.status text not null default=None
+column cases.status_changed_at timestamp with time zone not null default=None
+column payments.amount_minor integer not null default=None
+column payments.attempts integer not null default=None
+column payments.case_id text not null default=None
+column payments.completed_at timestamp with time zone null default=None
+column payments.created_at timestamp with time zone not null default=None
+column payments.currency text not null default=None
+column payments.last_error text not null default=None
+column payments.next_attempt_at timestamp with time zone not null default=None
+column payments.payment_id text not null default=None
+column payments.provider_refund_id text null default=None
+column payments.refund_id text not null default=None
+column payments.status text not null default=None
+column receipts.created_at timestamp with time zone not null default=None
+column receipts.customer_id text not null default=None
+column receipts.fingerprint text not null default=None
+column receipts.idempotency_key text not null default=None
+column receipts.response text not null default=None
+column refund_versions.amount_minor integer not null default=None
+column refund_versions.author_id text null default=None
+column refund_versions.author_role text not null default=None
+column refund_versions.created_at timestamp with time zone not null default=None
+column refund_versions.delivery_fee_minor integer not null default=None
+column refund_versions.lines jsonb not null default=None
+column refund_versions.reason text not null default=None
+column refund_versions.refund_id text not null default=None
+column refund_versions.version integer not null default=None
+column refunds.case_id text not null default=None
+column refunds.created_at timestamp with time zone not null default=None
+column refunds.currency text not null default=None
+column refunds.decided_at timestamp with time zone null default=None
+column refunds.decided_by text null default=None
+column refunds.decided_version integer null default=None
+column refunds.decision_note text not null default=None
+column refunds.order_id text not null default=None
+column refunds.refund_id text not null default=None
+column refunds.status text not null default=None
+column schema_migrations.applied_at timestamp with time zone not null default=now()
+column schema_migrations.name text not null default=None
+column schema_migrations.version integer not null default=None
+constraint case_messages case_messages_case_id_fkey FOREIGN KEY (case_id) REFERENCES cases(case_id)
+constraint case_messages case_messages_pkey PRIMARY KEY (case_id, seq)
+constraint case_summaries case_summaries_case_id_fkey FOREIGN KEY (case_id) REFERENCES cases(case_id)
+constraint case_summaries case_summaries_pkey PRIMARY KEY (case_id, version)
+constraint case_transitions case_transitions_case_id_fkey FOREIGN KEY (case_id) REFERENCES cases(case_id)
+constraint case_transitions case_transitions_pkey PRIMARY KEY (case_id, seq)
+constraint cases cases_pkey PRIMARY KEY (case_id)
+constraint cases cases_status_check CHECK ((status = ANY (ARRAY['open'::text, 'needs_review'::text, 'resolved'::text])))
+constraint payments payments_case_id_fkey FOREIGN KEY (case_id) REFERENCES cases(case_id)
+constraint payments payments_pkey PRIMARY KEY (payment_id)
+constraint payments payments_refund_id_fkey FOREIGN KEY (refund_id) REFERENCES refunds(refund_id)
+constraint payments payments_refund_id_key UNIQUE (refund_id)
+constraint payments payments_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'succeeded'::text, 'failed'::text, 'unconfirmed'::text])))
+constraint receipts receipts_pkey PRIMARY KEY (customer_id, idempotency_key)
+constraint refund_versions refund_versions_pkey PRIMARY KEY (refund_id, version)
+constraint refund_versions refund_versions_refund_id_fkey FOREIGN KEY (refund_id) REFERENCES refunds(refund_id)
+constraint refunds refunds_case_id_fkey FOREIGN KEY (case_id) REFERENCES cases(case_id)
+constraint refunds refunds_pkey PRIMARY KEY (refund_id)
+constraint refunds refunds_status_check CHECK ((status = ANY (ARRAY['proposed'::text, 'approved'::text, 'rejected'::text])))
+constraint schema_migrations schema_migrations_pkey PRIMARY KEY (version)
+function refuse_change
+index CREATE INDEX cases_by_customer ON public.cases USING btree (customer_id, created_at)
+index CREATE INDEX cases_by_status ON public.cases USING btree (status, status_changed_at, case_id)
+index CREATE INDEX payments_due ON public.payments USING btree (status, next_attempt_at)
+index CREATE INDEX receipts_by_age ON public.receipts USING btree (created_at)
+index CREATE INDEX refunds_by_case ON public.refunds USING btree (case_id, created_at)
+index CREATE INDEX refunds_by_order ON public.refunds USING btree (order_id, status)
+index CREATE UNIQUE INDEX case_messages_pkey ON public.case_messages USING btree (case_id, seq)
+index CREATE UNIQUE INDEX case_summaries_pkey ON public.case_summaries USING btree (case_id, version)
+index CREATE UNIQUE INDEX case_transitions_pkey ON public.case_transitions USING btree (case_id, seq)
+index CREATE UNIQUE INDEX cases_pkey ON public.cases USING btree (case_id)
+index CREATE UNIQUE INDEX payments_pkey ON public.payments USING btree (payment_id)
+index CREATE UNIQUE INDEX payments_refund_id_key ON public.payments USING btree (refund_id)
+index CREATE UNIQUE INDEX receipts_pkey ON public.receipts USING btree (customer_id, idempotency_key)
+index CREATE UNIQUE INDEX refund_versions_pkey ON public.refund_versions USING btree (refund_id, version)
+index CREATE UNIQUE INDEX refunds_pkey ON public.refunds USING btree (refund_id)
+index CREATE UNIQUE INDEX schema_migrations_pkey ON public.schema_migrations USING btree (version)
+trigger CREATE TRIGGER payment_amounts_are_fixed BEFORE UPDATE OF refund_id, amount_minor, currency ON public.payments FOR EACH ROW EXECUTE FUNCTION refuse_change('a payment amount cannot change')
+trigger CREATE TRIGGER payment_outcomes_are_final BEFORE UPDATE ON public.payments FOR EACH ROW WHEN ((old.status = ANY (ARRAY['succeeded'::text, 'failed'::text]))) EXECUTE FUNCTION refuse_change('a completed payment cannot change')
+trigger CREATE TRIGGER payments_are_kept BEFORE DELETE ON public.payments FOR EACH ROW EXECUTE FUNCTION refuse_change('payments are kept')
+trigger CREATE TRIGGER refund_decisions_are_final BEFORE UPDATE ON public.refunds FOR EACH ROW WHEN ((old.status <> 'proposed'::text)) EXECUTE FUNCTION refuse_change('a decided refund cannot change')
+trigger CREATE TRIGGER refund_versions_are_immutable BEFORE UPDATE ON public.refund_versions FOR EACH ROW EXECUTE FUNCTION refuse_change('refund versions are immutable')
+trigger CREATE TRIGGER refund_versions_are_kept BEFORE DELETE ON public.refund_versions FOR EACH ROW EXECUTE FUNCTION refuse_change('refund versions are immutable')
+trigger CREATE TRIGGER refunds_are_kept BEFORE DELETE ON public.refunds FOR EACH ROW EXECUTE FUNCTION refuse_change('refunds are kept')

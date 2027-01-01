@@ -1,15 +1,15 @@
 import asyncio
-import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
 
 import httpx
+import psycopg
 import pytest
 
 from resolvelane import payments
 from resolvelane.access import TokenRegistry
 from resolvelane.api import create_app
-from resolvelane.case_store import CaseStore
+from resolvelane.store import CaseStore
 from resolvelane.domain.case import CaseStatus, MessageRole
 from resolvelane.domain.refund import PaymentStatus
 from resolvelane.payments import MAX_ATTEMPTS, PaymentDispatcher, load_payment_dispatcher, send_due
@@ -23,6 +23,8 @@ from resolvelane.simulator.payment_provider import (DECLINE, TIMEOUT_AFTER, TIME
 NOW = datetime(2026, 3, 1, 12, 0, tzinfo=timezone.utc)
 ORDERS_SOURCE = InMemoryOrderSource(ORDERS)
 AGENT = "demo-agent-301"
+# Approvals are made by another agent than the proposer: no agent approves their own proposal.
+APPROVER = "demo-agent-302"
 
 
 class ManualClock:
@@ -55,7 +57,7 @@ def approved_case(store, items=(("item-1", 1),), resolve=False):
     store.commit(case)
     refund = support_desk.propose_refund(store, ORDERS_SOURCE, AGENT, case.case_id,
                                          RefundProposal(tuple(items), False, "Checked with the restaurant"))
-    support_desk.approve_refund(store, ORDERS_SOURCE, AGENT, refund.refund_id, 1)
+    support_desk.approve_refund(store, ORDERS_SOURCE, APPROVER, refund.refund_id, 1)
     if resolve:
         support_desk.resolve(store, AGENT, case.case_id, "Refunded")
     return case.case_id
@@ -93,7 +95,7 @@ def test_retried_approval_creates_no_second_payment(store):
     refund = support_desk.propose_refund(store, ORDERS_SOURCE, AGENT, case.case_id,
                                          RefundProposal((("item-1", 1),), False, "Report"))
     for _ in range(2):
-        support_desk.approve_refund(store, ORDERS_SOURCE, AGENT, refund.refund_id, 1, key="approve-1")
+        support_desk.approve_refund(store, ORDERS_SOURCE, APPROVER, refund.refund_id, 1, key="approve-1")
     assert len(store.due_payments(store.clock(), 10)) == 1
 
 
@@ -196,25 +198,23 @@ def test_payment_without_an_answer_becomes_unconfirmed_and_is_only_checked(store
     assert payment_of(store, case_id).status is PaymentStatus.SUCCEEDED
 
 
-def test_payments_survive_a_restart(tmp_path):
-    path = str(tmp_path / "cases.sqlite3")
-    store = CaseStore(path)
+def test_payments_survive_a_restart(scratch_database, reopen):
+    store = CaseStore(scratch_database)
     case_id = approved_case(store)
     store.close()
-    reopened = CaseStore(path)
+    reopened = CaseStore(reopen(scratch_database))
     provider = SimulatedPaymentProvider()
     send_due(reopened, provider)
     assert payment_of(reopened, case_id).status is PaymentStatus.SUCCEEDED
     payment_id = payment_of(reopened, case_id).payment_id
     reopened.close()
 
-    db = sqlite3.connect(path)
-    for statement in ("UPDATE payments SET status = 'pending' WHERE payment_id = ?",
-                      "UPDATE payments SET amount_minor = 1 WHERE payment_id = ?",
-                      "DELETE FROM payments WHERE payment_id = ?"):
-        with pytest.raises(sqlite3.IntegrityError):
-            db.execute(statement, (payment_id,))
-    db.close()
+    with scratch_database.connect() as db:
+        for statement in ("UPDATE payments SET status = 'pending' WHERE payment_id = %s",
+                          "UPDATE payments SET amount_minor = 1 WHERE payment_id = %s",
+                          "DELETE FROM payments WHERE payment_id = %s"):
+            with pytest.raises(psycopg.IntegrityError):
+                db.execute(statement, (payment_id,))
 
 
 def test_provider_refuses_a_reused_key_with_another_amount():

@@ -2,7 +2,7 @@
 
 Support agents see every case, including internal details customers do not see: review
 notes, the conversation summary, who wrote each message and every status change. Their
-actions take effect under the case lock and are recorded as status transitions with the
+actions take effect in a unit of work holding the case's lock and are recorded as status transitions with the
 agent's identity.
 
 Replies and resolutions accept an idempotency key, like customer messages, so an agent's
@@ -25,7 +25,8 @@ import logging
 from dataclasses import dataclass
 
 from resolvelane import metrics
-from resolvelane.case_store import CaseStore, QueueEntry, Receipt
+from resolvelane.store import CaseStore, QueueEntry, Receipt
+from resolvelane.store.cases import case_key, order_key, receipt_key
 from resolvelane.domain.case import Case, CaseMessage, CaseStatus, CaseSummary, MessageRole
 from resolvelane.domain.refund import Refund, RefundStatus
 from resolvelane.payments import new_payment
@@ -135,7 +136,7 @@ def queue(cases: CaseStore, status: CaseStatus, limit: int = 20, cursor: str | N
 
 
 def read_case(cases: CaseStore, case_id: str) -> tuple[Case, CaseSummary | None]:
-    with cases.lock:
+    with cases.read():
         case = cases.get(case_id)
         if case is None:
             raise CaseNotFound
@@ -147,7 +148,7 @@ def _act(cases: CaseStore, agent_id: str, case_id: str, operation: str, payload:
     """Apply ``change(case, now)``, which returns the result, and commit it with the request's receipt."""
     fingerprint = hashlib.sha256(json.dumps({"operation": operation, "case_id": case_id, **payload},
                                             sort_keys=True).encode()).hexdigest()
-    with cases.lock:
+    with cases.write(*([receipt_key(agent_id, key)] if key is not None else []), case_key(case_id)):
         if key is not None and (receipt := cases.receipt(agent_id, key)) is not None:
             if receipt.fingerprint != fingerprint:
                 raise IdempotencyKeyReused
@@ -275,6 +276,8 @@ def approve_refund(cases: CaseStore, orders: OrderSource, agent_id: str, refund_
     def change(case: Case, refund: Refund, now) -> None:
         _check_current(refund, version)
         approved = refund.current
+        # Refunds of one order are approved one at a time, in every process, so the caps hold.
+        cases.lock(order_key(refund.order_id))
         # Another refund of the order may have been approved since this version was written.
         again = RefundProposal(tuple((line.item_id, line.quantity) for line in approved.lines),
                                approved.delivery_fee_minor > 0, approved.reason)

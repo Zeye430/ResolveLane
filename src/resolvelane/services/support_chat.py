@@ -34,7 +34,8 @@ from datetime import datetime
 
 from resolvelane import metrics
 from resolvelane.assistant import AssistantReply, respond
-from resolvelane.case_store import CaseStore, Receipt
+from resolvelane.store import CaseStore, Receipt
+from resolvelane.store.cases import case_key, receipt_key
 from resolvelane.domain.case import (Case, CaseMessage, CaseStatus, CaseSummary, EarlierCase, Issue, MessageRole,
                                      ModelUsage, ReplyTrace, ToolCall, ordered_issues)
 from resolvelane.domain.delivery import Order
@@ -289,9 +290,18 @@ def handle_message(cases: CaseStore, orders: OrderSource, recognizer: IssueRecog
                    summaries: SummaryQueue | None = None) -> ChatTurn:
     fingerprint = _fingerprint(message, case_id, order_id) if idempotency_key is not None else None
 
-    # Phase 1: validate the request and copy what the reply needs, then release the lock.
+    return _handle_message(cases, orders, recognizer, customer_id, message, case_id, order_id, reply_agent,
+                           idempotency_key, summaries, fingerprint)
+
+
+def _handle_message(cases: CaseStore, orders: OrderSource, recognizer: IssueRecognizer, customer_id: str,
+                    message: str, case_id: str | None, order_id: str | None, reply_agent: ReplyAgent | None,
+                    idempotency_key: str | None, summaries: SummaryQueue | None,
+                    fingerprint: str | None) -> ChatTurn:
+    # Phase 1: validate the request and copy what the reply needs from one consistent snapshot.
+    # No lock is held afterwards.
     state, history, summary, refunds = NEW_CASE, [], None, []
-    with cases.lock:
+    with cases.read():
         if (replayed := _replay(cases, customer_id, idempotency_key, fingerprint)) is not None:
             return replayed
         if case_id is not None:
@@ -312,8 +322,11 @@ def handle_message(cases: CaseStore, orders: OrderSource, recognizer: IssueRecog
     seconds = time.perf_counter() - started
     metrics.RECOGNITIONS.labels(recognition.source).inc()
 
-    # Phase 3: re-check and apply.
-    with cases.lock:
+    # Phase 3: re-check and apply, in one unit of work holding the request's and the case's locks,
+    # so a duplicate of this request or another change to the case waits for it, in any process.
+    keys = ([receipt_key(customer_id, idempotency_key)] if idempotency_key is not None else []) + \
+        ([case_key(case_id)] if case_id is not None else [])
+    with cases.write(*keys):
         if (replayed := _replay(cases, customer_id, idempotency_key, fingerprint)) is not None:
             return replayed  # a duplicate of this request finished first
         if case_id is None:
@@ -388,6 +401,7 @@ def handle_message(cases: CaseStore, orders: OrderSource, recognizer: IssueRecog
                         "rules" if plan.reply.needs_human_review else "agent")
 
         turn = _commit(cases, case, reply, customer_id, idempotency_key, fingerprint)
-        if summaries is not None and needs_summary(len(case.messages), cases.summary(case.case_id)):
-            summaries.submit(case.case_id)
-        return turn
+        summarize = summaries is not None and needs_summary(len(case.messages), cases.summary(case.case_id))
+    if summarize:
+        summaries.submit(case.case_id)  # after the commit, so the summary writer sees this message
+    return turn

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import anthropic
 import httpx2
 
-from resolvelane.case_store import CaseStore
+from resolvelane.store import CaseStore
 from resolvelane.domain.case import CaseMessage, CaseStatus, CaseSummary, EarlierCase, Issue, MessageRole
 from resolvelane.llm import LLMProvider
 from resolvelane.memory import (KEEP_RECENT, RECENT_WINDOW, SUMMARIZE_AT, CaseSummarizer, SummaryQueue,

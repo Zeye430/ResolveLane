@@ -9,7 +9,7 @@ import pytest
 from resolvelane import metrics
 from resolvelane.access import TokenRegistry
 from resolvelane.api import create_app
-from resolvelane.case_store import CaseStore
+from resolvelane.store import CaseStore
 from resolvelane.domain.case import MessageRole
 from resolvelane.payments import send_due
 from resolvelane.refunds import RefundProposal
@@ -175,7 +175,7 @@ def test_review_queue_and_outbox_are_read_from_the_records():
     amount = value("resolvelane_refunds_approved_minor_total", currency="USD")
     refund = support_desk.propose_refund(service.store, orders, "demo-agent-301", case_id,
                                          RefundProposal((("item-1", 1),), False, "Missing wrap"))
-    support_desk.approve_refund(service.store, orders, "demo-agent-301", refund.refund_id, 1)
+    support_desk.approve_refund(service.store, orders, "demo-agent-302", refund.refund_id, 1)  # not the proposer
     assert value("resolvelane_refund_events_total", event="approved", author="support_agent") == approved + 1
     assert value("resolvelane_refunds_approved_minor_total", currency="USD") == amount + 950
     service.clock.now += timedelta(minutes=5)
