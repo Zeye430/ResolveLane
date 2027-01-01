@@ -189,7 +189,7 @@ Most of the work is in cases that are easy to miss. Each row is pinned by a test
 Docker is the quickest way to run it; nothing else is needed.
 
 ```bash
-cp .env.example .env            # invented demo accounts; add a model key to have replies written by a model
+cp .env.example .env            # invented demo accounts; compose uses the model simulator, not a model key
 docker compose up --build --wait   # http://localhost:8080
 ```
 

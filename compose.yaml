@@ -6,9 +6,11 @@
 #   docker compose down -v                # stop, and delete every volume
 #
 # Models are llm-sim, which answers deterministically and for free: the API never receives a real
-# provider key from here. Only RESOLVELANE_API_TOKENS and RESOLVELANE_METRICS_TOKEN are read from
-# .env (by interpolation); every other value below is a local-only default. Ports are bound to
-# this machine only.
+# provider key from here, and model keys in .env are ignored. Values are read from .env only by
+# interpolation, for the variables named below: the accounts (RESOLVELANE_API_TOKENS, required) and
+# optionally the metrics token, the payment kill switch and faults (RESOLVELANE_PAYMENTS,
+# RESOLVELANE_PAYMENT_FAULTS), the demo sign-in, the Langfuse keys, the local passwords and the
+# ports. Their defaults are local-only. Ports are bound to this machine only.
 name: resolvelane
 
 x-app: &app
@@ -263,7 +265,9 @@ services:
     restart: unless-stopped
 
   minio:
-    image: cgr.dev/chainguard/minio:latest  # minio/minio is no longer published on Docker Hub
+    # minio/minio is no longer published on Docker Hub. Pinned by digest: the multi-platform index
+    # (linux/amd64 and linux/arm64) of cgr.dev/chainguard/minio:latest on 2027-01-01.
+    image: cgr.dev/chainguard/minio@sha256:474964d16792c39330e2c0abbf52ed515c3e4ac0fcdec977705ee1eae4e63e60
     command: ["server", "/data", "--address", ":9000", "--console-address", ":9001"]
     environment:
       MINIO_ROOT_USER: minio
