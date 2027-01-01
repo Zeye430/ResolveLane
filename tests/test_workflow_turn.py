@@ -329,3 +329,50 @@ def test_a_high_model_safety_score_acts_even_without_the_label():
     assert "allergy_safety" in ReasonClassifier().classify("the food was off", model_answer=answer).reasons
     low = ModelAnswer(("quality_damage",), ("quality_damage",), 0.2)
     assert "allergy_safety" not in ReasonClassifier().classify("the food was off", model_answer=low).reasons
+
+
+# --- review finding 11: one claim, one compensation path ------------------------------------------
+
+class DraftsARefund:
+    """v1's reply agent, drafting a refund proposal for the missing item."""
+
+    def draft(self, request):
+        from resolvelane.refunds import RefundProposal
+        from resolvelane.reply_agent import AgentDraft
+
+        return AgentDraft("A support agent will review your refund request.", None, [], 1,
+                          refund_proposal=RefundProposal((("item-1", 1),), False, "Missing rice bowl"))
+
+
+WRAP = {"item_id": "item-1", "name": "Vegetable wrap", "quantity": 2, "unit_price_minor": 950}
+
+
+def wrap_chat(store, agent):
+    project(store, snapshot("demo-order-1001", customer_id="demo-customer-101", items=[WRAP],
+                            packing_exceptions=[("item-1", 1)]))
+    chat = Chat(store, agent=agent)
+    turn = handle_message(store, chat.orders, chat.recognizer, "demo-customer-101", "A wrap is missing",
+                          None, "demo-order-1001", DraftsARefund(), workflows=chat.desk)
+    return chat, turn
+
+
+def test_a_v1_refund_draft_is_dropped_when_the_workflow_agent_owns_the_claim(store):
+    """The missing-items workflow compensates through its own path (form, evidence, remedy); v1's
+    drafted refund for the same item would pay it a second time (the reviewer's 950 + 950)."""
+    chat, turn = wrap_chat(store, ScriptedAgent())
+    assert "missing_items" in chat.workflows(turn.case_id)
+    case = store.get(turn.case_id)
+    assert case.refunds == [] and any("refund draft was not recorded" in note for note in case.review_notes)
+
+
+def test_with_v1_replies_a_drafted_refund_keeps_the_workflow_from_paying_automatically(store):
+    """Without the workflow agent, v1's refund path owns the money: the workflow's form then goes
+    to a person instead of an automatic credit for the same item."""
+    chat, turn = wrap_chat(store, None)
+    assert len(store.get(turn.case_id).refunds) == 1
+    key = chat.workflows(turn.case_id)["missing_items"].key
+    inputs.select_order(chat.orchestrator, "demo-customer-101", key, "demo-order-1001", action_id="pick")
+    inputs.submit_form(chat.orchestrator, "demo-customer-101", key, uuid.uuid4(), [("item-1", 1)])
+    chat.runner.run_until_idle()
+    assert chat.orchestrator.workflows.workflow(key).state == "awaiting_approval"
+    assert chat.effects.calls == []

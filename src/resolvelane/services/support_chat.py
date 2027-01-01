@@ -418,19 +418,30 @@ def _handle_message(cases: CaseStore, orders: OrderSource, recognizer: IssueReco
 
         review_request = draft.review_request if draft else None
         proposal = draft.refund_proposal if draft and plan.order is not None else None
-        reply = AssistantReply(draft.reply if draft else plan.reply.reply, plan.reply.issues,
-                               plan.reply.needs_human_review or review_request is not None or proposal is not None,
-                               draft.citations if draft else ())
+        owner_of_money = None
         if workflows is not None and turn_plan is not None:
             if case_id is None:
                 cases.commit(case)  # the case row, before its workflows
             outcome = workflows.commit(case.case_id, customer_id, turn_plan)
             for note in outcome.handoffs:
                 to_review(case, cases.clock(), note)
-            if outcome.reply is not None:
-                # The workflow agent ran: the reply is its workflows' state (P4 lets the model write it).
-                reply = AssistantReply(outcome.reply, reply.issues, reply.needs_human_review, ())
-                draft = None
+            owner_of_money = workflows.money_workflow(case.case_id) if outcome.reply is not None else None
+            if proposal is not None and owner_of_money is not None:
+                # One claim, one compensation path. With the workflow agent, the workflow decides the
+                # remedy and v1's draft refund is not recorded. With v1's replies, v1's refund stands
+                # and the workflow may not pay automatically (rules._auto_common). P2's ledger
+                # covers both paths.
+                metrics.REFUND_EVENTS.labels("draft_dropped", "assistant").inc()
+                case.review_notes.append(f"The assistant's refund draft was not recorded: the {owner_of_money} "
+                                         "workflow handles compensation")
+                proposal = None
+        reply = AssistantReply(draft.reply if draft else plan.reply.reply, plan.reply.issues,
+                               plan.reply.needs_human_review or review_request is not None or proposal is not None,
+                               draft.citations if draft else ())
+        if workflows is not None and turn_plan is not None and outcome.reply is not None:
+            # The workflow agent ran: the reply is its workflows' state (P4 lets the model write it).
+            reply = AssistantReply(outcome.reply, reply.issues, reply.needs_human_review, ())
+            draft = None
         if draft:
             logger.info("reply case=%s source=agent rounds=%d tools=%s citations=%s skills=%s", case.case_id,
                         draft.rounds,

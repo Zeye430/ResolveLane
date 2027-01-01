@@ -43,6 +43,9 @@ logger = logging.getLogger("resolvelane.workflow_turn")
 
 MAX_ROUNDS = 4          # tool rounds per workflow per turn
 SCREEN_JOB = "screen_input"
+# Reasons whose workflow decides a remedy itself (its machine reaches remedy_pending).
+MONEY_REASONS = frozenset({"missing_items", "wrong_items", "quality_damage", "never_arrived", "late",
+                           "cancellation"})
 
 
 @dataclass(frozen=True)
@@ -236,6 +239,13 @@ class WorkflowDesk:
             if text and text not in replies:
                 replies.append(text)
         return " ".join(replies) or None
+
+    def money_workflow(self, case_id: str) -> str | None:
+        """The reason of a live workflow on the case that can compensate the customer, if any."""
+        for workflow in self.orchestrator.workflows.workflows(case_id, live_only=True):
+            if workflow.reason in MONEY_REASONS:
+                return workflow.reason
+        return None
 
     def request_person(self, case_id: str) -> None:
         owner = self.orchestrator.workflows.case_owner(case_id)

@@ -112,6 +112,8 @@ def _auto_common(step: "Step", amount_minor: int) -> bool:
         # One automatic decision per order, checked under the order lock (condition 6, A1 X4). P3
         # moves this to the order ledger; the order key serializes two cases on one order now.
         step.orchestrator.cases.lock(order_key(step.workflow.order_id))
+    if step.orchestrator.workflows.v1_refunds_for_order(step.workflow.order_id):
+        return False  # v1's refund path already covers the order: a person decides (review finding 11)
     return not step.orchestrator.auto_decision_exists(step.workflow.order_id, exclude=step.workflow.key)
 
 

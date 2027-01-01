@@ -114,6 +114,13 @@ class WorkflowStore:
                               "AND (context ->> 'auto_decision')::boolean", (order_id,)).fetchall()
         return [WorkflowKey(row["case_id"], row["reason"], row["instance"]) for row in rows]
 
+    def v1_refunds_for_order(self, order_id: str) -> int:
+        """v1 refunds of the order, in any case, that are proposed or approved."""
+        with self.cases._connection() as db:
+            row = db.execute("SELECT count(*) AS n FROM refunds WHERE order_id = %s AND status IN ('proposed', 'approved')",
+                             (order_id,)).fetchone()
+        return row["n"]
+
     def voids_for_order(self, order_id: str) -> list[WorkflowKey]:
         """Workflows of any case that asked for the void of the order's hold."""
         with self.cases._connection() as db:
