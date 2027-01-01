@@ -94,10 +94,14 @@ class WorkflowStore:
                               "AND instance = %s ORDER BY at", (key.case_id, key.reason, key.instance)).fetchall()
 
     def due_timers(self, now: datetime, limit: int = 100) -> list[tuple[WorkflowKey, int]]:
-        """Due timers, found without locks (Appendix A9.1): the job that acts rechecks under the locks."""
+        """Due timers, found without locks (Appendix A9.1): the job that acts rechecks under the locks.
+        A timer whose job is queued already (``timer:<key>:<version>``, see sweep_timers) is left
+        out, so timers with slow or failing jobs never hide the ones behind them."""
         with self.cases._connection() as db:
-            rows = db.execute("SELECT case_id, reason, instance, timer_version FROM case_workflows "
-                              "WHERE timer_at <= %s ORDER BY timer_at LIMIT %s", (now, limit)).fetchall()
+            rows = db.execute(
+                "SELECT case_id, reason, instance, timer_version FROM case_workflows w WHERE timer_at <= %s "
+                "AND NOT EXISTS (SELECT 1 FROM jobs WHERE dedup_key = 'timer:' || w.case_id || '/' || w.reason "
+                "|| '/' || w.instance || ':' || w.timer_version) ORDER BY timer_at LIMIT %s", (now, limit)).fetchall()
         return [(WorkflowKey(row["case_id"], row["reason"], row["instance"]), row["timer_version"]) for row in rows]
 
     def open_workflows_for_order(self, order_id: str) -> list[WorkflowKey]:

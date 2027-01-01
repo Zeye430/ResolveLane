@@ -343,3 +343,13 @@ def test_a_remedy_of_nothing_is_never_issued(store):
         inputs.decide(orch, key, "demo-agent-301", True, decision_id="approve-0")
     assert orch.workflows.workflow(key).state == "awaiting_approval"
     assert remedies.requests == []
+
+
+def test_timers_whose_jobs_exist_do_not_hide_later_timers(store, clock):
+    """Nit 18: the sweep looks past due timers that already have their job (a failing one, say)."""
+    orch = orchestrator(store)
+    keys = [open_workflow(orch, new_case(store), "where_is_my_order").key for _ in range(3)]
+    clock.advance(hours=25)
+    assert orch.sweep_timers(clock(), limit=2) == 2            # the two oldest get their jobs
+    assert orch.sweep_timers(clock(), limit=2) == 1            # and the third is not hidden behind them
+    assert len(JobStore(store).jobs("workflow_timer")) == len(keys)

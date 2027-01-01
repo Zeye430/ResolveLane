@@ -346,7 +346,8 @@ class Orchestrator:
         return results
 
     def sweep_timers(self, now: datetime, limit: int = 100) -> int:
-        """Find due timers without locks and enqueue one job per (workflow, timer_version)."""
+        """Find due timers without locks and enqueue one job per (workflow, timer_version). The
+        dedup key's shape is what ``due_timers`` uses to skip timers whose job exists."""
         queued = 0
         for key, version in self.workflows.due_timers(now, limit):
             queued += self.jobs.enqueue("workflow_timer", {"case_id": key.case_id, "reason": key.reason,
