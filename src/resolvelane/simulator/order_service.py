@@ -92,7 +92,7 @@ class OrderSim:
     """The orders, their seq, and the commands support sent. Thread-safe; state is in memory."""
 
     def __init__(self, snapshots: list[dict], publish: Callable[[str, bytes], None] | None = None,
-                 clock: Callable[[], datetime] = _utc_now):
+                 clock: Callable[[], datetime] = _utc_now, seq_base: int = 0):
         self.clock = clock
         self.publish_raw = publish
         self._lock = threading.Lock()
@@ -101,7 +101,7 @@ class OrderSim:
         self.cancel_decision_after: dict[str, timedelta] = {}  # order -> how long the merchant takes
         self.changes: list[dict] = []                  # applied address, instructions and courier-note changes
         for snapshot in snapshots:
-            self.orders[snapshot["order_id"]] = dict(snapshot)
+            self.orders[snapshot["order_id"]] = {**snapshot, "seq": snapshot["seq"] + seq_base}
 
     # --- reads ---------------------------------------------------------------------------------
 
@@ -248,14 +248,29 @@ class SlowCancelBody(BaseModel):
     decide_after_s: float
 
 
-def kafka_publisher(bootstrap: str, topic: str) -> Callable[[str, bytes], None]:
-    from resolvelane.events.consumer import make_producer
+def seq_base(started: datetime) -> int:
+    """Where a simulator started at ``started`` begins its seqs: its start in milliseconds, so a
+    restarted simulator's events are newer than the last run's (which advanced far fewer times
+    than a millisecond each), and the projection does not take them for stale ones."""
+    return int(started.timestamp() * 1000)
 
-    producer = make_producer(bootstrap)
+
+class PublishFailed(Exception):
+    """Kafka did not confirm the snapshot."""
+
+
+def kafka_publisher(bootstrap: str, topic: str, producer=None) -> Callable[[str, bytes], None]:
+    if producer is None:
+        from resolvelane.events.consumer import make_producer
+
+        producer = make_producer(bootstrap)
 
     def publish(key: str, value: bytes) -> None:
-        producer.produce(topic, key=key.encode(), value=value)
-        producer.flush(10)
+        errors = []
+        producer.produce(topic, key=key.encode(), value=value,
+                         on_delivery=lambda error, _message: errors.append(error) if error else None)
+        if producer.flush(10) or errors:
+            raise PublishFailed(f"snapshot of {key} not confirmed: {errors[0] if errors else 'flush timed out'}")
     return publish
 
 
@@ -394,7 +409,9 @@ def serve() -> FastAPI:
     if settings.order_sim_publishes:
         from resolvelane.events.order_events import TOPIC
         publish = kafka_publisher(settings.kafka_bootstrap_servers, TOPIC)
-    sim = OrderSim([v1_snapshot(order) for order in ORDERS] + demo_snapshots(_utc_now()), publish)
+    started = _utc_now()
+    sim = OrderSim([v1_snapshot(order) for order in ORDERS] + demo_snapshots(started), publish,
+                   seq_base=seq_base(started))
     if publish is not None:
         logger.info("order_sim_published orders=%d", sim.publish_all())
     return create_service(sim)

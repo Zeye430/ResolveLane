@@ -160,3 +160,29 @@ def test_importing_a_simulator_leaves_the_process_logging_alone():
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=True)
     lines = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
     assert [(line["service"], line["msg"]) for line in lines] == [("worker", "after_import")]
+
+
+def test_a_restarted_order_sim_publishes_newer_seqs():
+    """Nit 19: a restart does not reset seq to 1, so its events are not taken for stale ones."""
+    from datetime import datetime, timedelta, timezone
+
+    start = datetime(2027, 1, 1, tzinfo=timezone.utc)
+    first = order_service.OrderSim(order_service.demo_snapshots(start), seq_base=order_service.seq_base(start))
+    for stage in ("accepted", "picked_up", "delivered"):
+        before = first.advance("demo-order-2205", stage)
+    later = start + timedelta(seconds=1)
+    restarted = order_service.OrderSim(order_service.demo_snapshots(later), seq_base=order_service.seq_base(later))
+    assert restarted.snapshot("demo-order-2205")["seq"] > before["seq"]
+
+
+def test_a_failed_publish_is_raised_not_ignored():
+    class Refusing:
+        def produce(self, topic, key, value, on_delivery):
+            on_delivery("broker down", None)
+
+        def flush(self, timeout):
+            return 0
+
+    publish = order_service.kafka_publisher("unused:9092", "orders", producer=Refusing())
+    with pytest.raises(order_service.PublishFailed, match="broker down"):
+        publish("demo-order-2205", b"{}")
