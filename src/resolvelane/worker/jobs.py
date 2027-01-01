@@ -1,0 +1,135 @@
+"""The worker's jobs: timers, workflow events from the consumer, effects and screening.
+
+``run_jobs`` claims due jobs with ``SKIP LOCKED`` and runs each handler. A handler that changes a
+case does its I/O first, with no transaction open, then applies the outcome and marks the job
+done in **one** unit of work holding the case lock, so the outcome and the completion commit
+together; a retried job finds its event already claimed (``workflow_events``) and does nothing.
+A handler that raises is retried with backoff and is ``dead`` after 5 attempts.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import timedelta
+
+from resolvelane import metrics
+from resolvelane.domain.workflow import Event, Job, WorkflowKey, event_id_for
+from resolvelane.orchestrator.engine import Orchestrator
+from resolvelane.orchestrator.ports import RemedyRequest
+from resolvelane.orchestrator.stub_effects import EffectService
+from resolvelane.store.cases import case_key
+
+logger = logging.getLogger("resolvelane.worker.jobs")
+
+RETRY_PENDING = timedelta(seconds=30)
+CANCEL_RESULTS = {"cancelled": "cancel_cancelled", "not_cancelled": "cancel_not_cancelled", "pending": "cancel_pending"}
+CHANGE_RESULTS = {"applied": "change_applied", "note_added": "note_added", "refused": "change_refused"}
+
+
+def _key(payload: dict) -> WorkflowKey:
+    return WorkflowKey(payload["case_id"], payload["reason"], int(payload["instance"]))
+
+
+@dataclass
+class JobRunner:
+    orchestrator: Orchestrator
+    effects: EffectService | None = None
+    order_service: object | None = None              # HttpOrderService, or an OrderSim-backed fake
+    screen: Callable[[Job], None] | None = None      # the screen_input handler (the classifier's job)
+    extra: dict[str, Callable[[Job], None]] = field(default_factory=dict)
+
+    @property
+    def cases(self):
+        return self.orchestrator.cases
+
+    @property
+    def jobs(self):
+        return self.orchestrator.jobs
+
+    def handlers(self) -> dict[str, Callable[[Job], None]]:
+        handlers = {"workflow_event": self.workflow_event, "workflow_timer": self.workflow_timer}
+        if self.effects is not None:
+            handlers["remedy_effect"] = self.remedy_effect
+        if self.order_service is not None:
+            handlers["order_command"] = self.order_command
+        if self.screen is not None:
+            handlers["screen_input"] = self.screen
+        return {**handlers, **self.extra}
+
+    def run_once(self, limit: int = 20) -> int:
+        """Sweep due timers, then run up to ``limit`` due jobs. Returns how many ran."""
+        now = self.cases.clock()
+        self.orchestrator.sweep_timers(now)
+        handlers = self.handlers()
+        jobs = self.jobs.claim(now, kinds=tuple(handlers), limit=limit)
+        for job in jobs:
+            try:
+                handlers[job.kind](job)
+                metrics.JOBS.labels(job.kind, "done").inc()
+            except Exception as error:
+                state = self.jobs.fail(job, f"{type(error).__name__}: {error}", self.cases.clock())
+                metrics.JOBS.labels(job.kind, state).inc()
+                logger.warning("job_failed kind=%s job=%s attempts=%d state=%s error=%s", job.kind, job.job_id,
+                               job.attempts, state, type(error).__name__, exc_info=state == "dead")
+        return len(jobs)
+
+    def run_until_idle(self, rounds: int = 50) -> int:
+        total = 0
+        for _ in range(rounds):
+            ran = self.run_once()
+            total += ran
+            if ran == 0:
+                break
+        return total
+
+    # --- handlers --------------------------------------------------------------------------------
+
+    def _deliver(self, job: Job, key: WorkflowKey, event: Event) -> None:
+        with self.cases.write(case_key(key.case_id)):
+            self.orchestrator.apply(key, event)
+            self.jobs.finish(job)
+
+    def workflow_event(self, job: Job) -> None:
+        payload = job.payload
+        self._deliver(job, _key(payload), Event(payload["kind"], payload["source"], uuid.UUID(payload["event_id"]),
+                                                dict(payload.get("payload") or {}), actor="system:consumer"))
+
+    def workflow_timer(self, job: Job) -> None:
+        key = _key(job.payload)
+        with self.cases.write(case_key(key.case_id)):
+            self.orchestrator.fire_timer(key, int(job.payload["timer_version"]))
+            self.jobs.finish(job)
+
+    def remedy_effect(self, job: Job) -> None:
+        """P1 stub of P2's command sender (see stub_effects)."""
+        request = RemedyRequest.from_json(job.payload)
+        outcome = self.effects.execute(request)  # I/O, no transaction open
+        if outcome == "pending":
+            self.jobs.retry_later(job, self.cases.clock() + RETRY_PENDING)
+            return
+        kind = "effect_confirmed" if outcome in ("granted", "succeeded", "applied") else "effect_refused"
+        key = WorkflowKey(request.case_id, request.reason, request.instance)
+        self._deliver(job, key, Event(kind, "command_result", event_id_for("result", request.request_id, outcome),
+                                      {"request_id": request.request_id, "outcome": outcome},
+                                      actor="system:worker"))
+
+    def order_command(self, job: Job) -> None:
+        payload = job.payload
+        key = _key(payload)
+        operation, command_id, order_id = payload["operation"], payload["command_id"], payload["order_id"]
+        if operation == "cancel":
+            answer = self.order_service.cancel(order_id, command_id, payload.get("requested_by", ""), command_id)
+            kind = CANCEL_RESULTS[answer["result"]]
+        elif operation == "poll_cancel":
+            answer = self.order_service.command(order_id, command_id)
+            kind = CANCEL_RESULTS[answer["result"]]
+        elif operation == "change":
+            answer = self.order_service.change(order_id, command_id, payload["change"])
+            kind = CHANGE_RESULTS[answer["result"]]
+        else:
+            raise ValueError(f"unknown order command {operation}")
+        self._deliver(job, key, Event(kind, "command_result", event_id_for("result", command_id, answer["result"]),
+                                      answer, actor="system:worker"))
