@@ -97,6 +97,11 @@ class StateCollector(Collector):
         yield GaugeMetricFamily("resolvelane_payment_outbox_oldest_seconds",
                                 "Age of the oldest approved refund payment not yet sent or settled",
                                 value=state["oldest_pending_payment_seconds"])
+        stuck = GaugeMetricFamily("resolvelane_jobs_stuck", "Jobs a workflow waits on that failed every attempt "
+                                  "and are still retried; their cases are in the staff queue", labels=["kind"])
+        for kind, count in sorted(state["stuck_jobs"].items()):
+            stuck.add_metric([kind], count)
+        yield stuck
         breakers = GaugeMetricFamily("resolvelane_circuit_breaker_open",
                                      "1 while a circuit breaker skips calls to its provider", labels=["breaker"])
         open_by_name: dict[str, int] = {}
@@ -121,5 +126,6 @@ def metric_names() -> set[str]:
     for family in REGISTRY.collect():
         names.update(family.name + suffix for suffix in suffixes.get(family.type, ("",)))
     names.update({"resolvelane_cases", "resolvelane_review_queue_oldest_seconds", "resolvelane_payments",
-                  "resolvelane_payment_outbox_oldest_seconds", "resolvelane_circuit_breaker_open"})
+                  "resolvelane_payment_outbox_oldest_seconds", "resolvelane_circuit_breaker_open",
+                  "resolvelane_jobs_stuck"})
     return names

@@ -30,6 +30,18 @@ groups:
         annotations:
           summary: The payment provider declined several refunds in the last hour.
 
+  - name: resolvelane-jobs
+    rules:
+      - alert: WorkflowJobsStuck
+        # A job a workflow waits on (an effect, an order command, a timer, an event, screening) failed
+        # every attempt and is still retried; its workflow cannot move until it succeeds.
+        expr: sum(resolvelane_jobs_stuck) > 0
+        for: 10m
+        labels: {severity: page}
+        annotations:
+          summary: A workflow job has failed every attempt for over 10 minutes.
+          action: The case is in the support agents' queue; check the worker logs for job_failed state=stuck.
+
   - name: resolvelane-replies
     rules:
       - alert: AgentRepliesFallingBack

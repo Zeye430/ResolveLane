@@ -394,7 +394,8 @@ class CaseStore:
 
     def operational_state(self, now: datetime) -> dict:
         """Counts and ages for monitoring: cases by status, the longest wait for a support agent,
-        payments by status and the oldest payment not yet settled."""
+        payments by status, the oldest payment not yet settled, and stuck jobs by kind."""
+        from resolvelane.store.jobs import MAX_ATTEMPTS   # jobs.py builds on this module
         with self.read(), self._connection() as db:
             cases = {row["status"]: row["n"] for row in db.execute(
                 "SELECT status, count(*) AS n FROM cases GROUP BY status").fetchall()}
@@ -404,13 +405,17 @@ class CaseStore:
                 "SELECT status, count(*) AS n FROM payments GROUP BY status").fetchall()}
             oldest_payment = db.execute(
                 "SELECT min(created_at) AS at FROM payments WHERE status IN ('pending', 'unconfirmed')").fetchone()["at"]
+            # Jobs past their attempts that are still retried (see store/jobs.py: ``stuck``).
+            stuck = {row["kind"]: row["n"] for row in db.execute(
+                "SELECT kind, count(*) AS n FROM jobs WHERE state IN ('ready', 'running') AND attempts >= %s "
+                "GROUP BY kind", (MAX_ATTEMPTS,)).fetchall()}
 
         def age(value: datetime | None) -> float:
             return max(0.0, (now - value).total_seconds()) if value else 0.0
         return {"cases": {status.value: cases.get(status.value, 0) for status in CaseStatus},
                 "oldest_review_seconds": age(oldest_review),
                 "payments": {status.value: payments.get(status.value, 0) for status in PaymentStatus},
-                "oldest_pending_payment_seconds": age(oldest_payment)}
+                "oldest_pending_payment_seconds": age(oldest_payment), "stuck_jobs": stuck}
 
     def due_payments(self, now: datetime, limit: int) -> list[tuple[str, str]]:
         """(case ID, payment ID) of payments to attempt or check now, the longest due first."""
