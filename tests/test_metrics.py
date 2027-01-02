@@ -249,3 +249,20 @@ def test_stuck_jobs_alert_and_dashboard_panel():
     dashboard = json.loads((ALERTS.parent.parent / "grafana" / "dashboards" / "resolvelane.json").read_text())
     exprs = [target["expr"] for panel in dashboard["panels"] for target in panel.get("targets", [])]
     assert any("resolvelane_jobs_stuck" in expr for expr in exprs)
+
+
+def test_dashboard_panels_do_not_double_over_replicas_and_name_their_series():
+    """Recheck 2, F3: every API replica reads the same records, so a state gauge is taken with
+    max, not summed; a panel grouped by a label names its series by that label."""
+    import json
+
+    dashboard = json.loads((ALERTS.parent.parent / "grafana" / "dashboards" / "resolvelane.json").read_text())
+    state = {name for name in metrics.metric_names() if not name.endswith(("_total", "_bucket", "_count", "_sum"))}
+    for panel in dashboard["panels"]:
+        for target in panel.get("targets", []):
+            expr = target["expr"]
+            for name in set(re.findall(r"\bresolvelane_[a-z_]+", expr)) & state:
+                assert re.search(rf"\bmax( by \([a-z_]+\))? ?\({name}\b", expr), (panel["title"], expr)
+            grouped = re.search(r"\bby \(([a-z_]+)\)", expr)
+            if grouped:
+                assert target.get("legendFormat") == "{{" + grouped.group(1) + "}}", panel["title"]

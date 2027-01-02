@@ -137,7 +137,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(resolvelane_cases{status=\"needs_review\"}) or vector(0)",
+          "expr": "max(resolvelane_cases{status=\"needs_review\"}) or vector(0)",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
@@ -332,7 +332,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (status) (resolvelane_payments)",
+          "expr": "max by (status) (resolvelane_payments)",
           "legendFormat": "{{status}}",
           "datasource": {
             "type": "prometheus",
@@ -370,8 +370,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (kind) (resolvelane_jobs_stuck)",
-          "legendFormat": "{{status}}",
+          "expr": "max by (kind) (resolvelane_jobs_stuck)",
+          "legendFormat": "{{kind}}",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"

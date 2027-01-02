@@ -35,7 +35,7 @@ groups:
       - alert: WorkflowJobsStuck
         # A job a workflow waits on (an effect, an order command, a timer, an event, screening) failed
         # every attempt and is still retried; its workflow cannot move until it succeeds.
-        expr: sum(resolvelane_jobs_stuck) > 0
+        expr: max(resolvelane_jobs_stuck) > 0   # every API replica reads the same records
         for: 10m
         labels: {severity: page}
         annotations:
