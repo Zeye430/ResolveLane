@@ -118,3 +118,20 @@ def test_a_stuck_job_backs_off_beyond_two_minutes_up_to_an_hour(store, clock):
         delays.append(int(delay))
         clock.advance(seconds=delay)
     assert delays == [2, 8, 30, 120, 240, 480, 960, 1920, 3600, 3600]
+
+
+def test_the_runner_beats_after_every_job(store, clock):
+    """A pass of slow or failing jobs does not starve the worker's heartbeat (health check 30 s)."""
+    beats, ran = [], []
+
+    def probe(job):
+        ran.append(job.payload["n"])
+        if job.payload["n"] == 1:
+            raise ConnectionError("down")
+        JobStore(store).finish(job)
+
+    runner = JobRunner(workflow_orchestrator(store), extra={"probe": probe}, after_each=lambda: beats.append(len(ran)))
+    for n in range(3):
+        JobStore(store).enqueue("probe", {"n": n}, dedup_key=f"probe-{n}")
+    runner.run_once()
+    assert beats == [1, 2, 3]

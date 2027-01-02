@@ -75,6 +75,7 @@ class JobRunner:
     order_service: object | None = None              # HttpOrderService, or an OrderSim-backed fake
     screen: Callable[[Job], None] | None = None      # the screen_input handler (the classifier's job)
     extra: dict[str, Callable[[Job], None]] = field(default_factory=dict)
+    after_each: Callable[[], None] | None = None     # the worker touches its heartbeat here
 
     @property
     def cases(self):
@@ -122,6 +123,8 @@ class JobRunner:
                 elif state == "stuck" and job.attempts == MAX_ATTEMPTS:
                     self._hand_over(job, f"{job.kind} keeps failing ({text[:200]}); it is retried, but a "
                                          "person should look")
+            if self.after_each is not None:
+                self.after_each()
         return ran
 
     def _hand_over(self, job: Job, note: str) -> None:
