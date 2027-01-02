@@ -503,3 +503,16 @@ def test_an_empty_missing_items_form_over_http_is_409(store, monkeypatch):
     turn = api("POST", "/api/v1/chat", json={"message": "my burger wasn't in the bag", "reason": "missing_items"})
     form = f"/api/v1/cases/{turn['case_id']}/workflows/missing_items/1/form"
     api("POST", form, json={"form_id": str(uuid.uuid4()), "items": []}, expect=409)
+
+
+def test_a_turn_v1_sends_for_review_still_screens_with_the_picked_reason(store):
+    """Found while testing the recheck: v1's review reason ("Rules: ... needs a support agent")
+    overwrote the picked reason, so the screening job failed on an unknown reason."""
+    project(store, snapshot("demo-order-1001", customer_id="demo-customer-101", items=[WRAP]))
+    chat = Chat(store)
+    turn = handle_message(store, chat.orders, chat.recognizer, "demo-customer-101", "One of my wraps is missing.",
+                          None, "demo-order-1001", reason="missing_items", workflows=chat.desk)
+    assert turn.case_status == "needs_review"
+    chat.runner.run_until_idle()
+    screens = JobStore(store).jobs("screen_input")
+    assert screens and all((row["state"], row["attempts"], row["last_error"]) == ("done", 1, None) for row in screens)

@@ -477,12 +477,12 @@ def _handle_message(cases: CaseStore, orders: OrderSource, recognizer: IssueReco
             case.review_notes.append(_apply_refund_proposal(cases, case, plan.order, proposal))
         if reply.needs_human_review and case.status is not CaseStatus.NEEDS_REVIEW:
             if plan.reply.needs_human_review:
-                reason = f"Rules: {', '.join(issue.value for issue in plan.reply.issues)} needs a support agent"
+                why = f"Rules: {', '.join(issue.value for issue in plan.reply.issues)} needs a support agent"
             elif review_request is not None:
-                reason = f"Assistant: {review_request.reason}"
+                why = f"Assistant: {review_request.reason}"
             else:
-                reason = "Assistant: drafted a refund for a support agent to decide"
-            case.move_to(CaseStatus.NEEDS_REVIEW, cases.clock(), "assistant", None, reason)
+                why = "Assistant: drafted a refund for a support agent to decide"
+            case.move_to(CaseStatus.NEEDS_REVIEW, cases.clock(), "assistant", None, why)
             logger.info("case_status case=%s status=%s issues=%s requested_by=%s", case.case_id,
                         case.status.value, ",".join(issue.value for issue in case.issues),
                         "rules" if plan.reply.needs_human_review else "agent")
