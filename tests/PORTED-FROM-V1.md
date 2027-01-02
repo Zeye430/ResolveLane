@@ -42,6 +42,7 @@ Check this list against the collected test IDs:
 | `test_reply_agent.py::test_agent_call_does_not_hold_the_case_lock` | the same, with the `RLock` | the same check on the second turn of an existing case: no open transaction, and another thread locks **that case** and commits | the same property, now across processes |
 | `test_support_desk.py::test_transitions_survive_a_restart`, `test_traces_survive_a_restart` | SQLite reopen | reopened pool | Postgres only |
 | `test_support_desk.py::test_usage_without_prices_is_counted_in_tokens_only_and_old_traces_have_none` | rewrote the trace JSON with `sqlite3` | rewrites the `jsonb` trace with `psycopg` | the trace column is `jsonb` |
+| `test_reply_agent.py::test_agent_review_request_moves_the_case_to_review` | one review note, the agent's | the `human_request` workflow's hand-off note, then the agent's | P1 review finding 3: a workflow hand-off reaches the staff queue with its reason |
 
 The two lock-test ports were checked against a broken store: with phase 2 of a chat turn
 wrapped in `cases.write()`, both fail (`[1, True] != [0, True]`).

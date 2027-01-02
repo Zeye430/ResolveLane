@@ -28,7 +28,7 @@ class _Request(BaseModel):
     """A request body. Postgres text cannot hold U+0000, so text carrying it is refused here, before
     any work is done (a model call, a lock), rather than failing at the commit."""
 
-    @field_validator("*")
+    @field_validator("*", mode="before")      # before a field's own pattern, so NUL is named as such
     @classmethod
     def _no_nul(cls, value):
         if isinstance(value, str) and "\x00" in value:

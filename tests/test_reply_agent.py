@@ -333,7 +333,8 @@ def test_agent_review_request_moves_the_case_to_review():
     turn = api.chat("Can I talk to a real person about demo-order-1001?")
     assert turn["case_status"] == "needs_review" and turn["needs_human_review"] is True
     case = api.store.get(turn["case_id"])
-    assert case.review_notes == ["Customer asked for a person"]
+    # v2: the human_request workflow's hand-off records its own note beside the agent's.
+    assert case.review_notes == ["GENERAL: human_request: a person is needed", "Customer asked for a person"]
 
 
 def test_without_an_order_the_agent_sees_no_order_facts():
