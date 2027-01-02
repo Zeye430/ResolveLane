@@ -104,6 +104,8 @@ MUTATIONS = [
      "                    elif job.attempts == MAX_ATTEMPTS and not _gives_up(job):", FAST),
     ("a hand-over is retried, never dead", "worker/jobs.py",
      '    if job.kind == "hand_over":\n        return False', '    if False:\n        return False', FAST),
+    ("a hand-over reopens a resolved case", "services/workflow_turn.py",
+     "HAND_OVER_REOPENS_RESOLVED = True", "HAND_OVER_REOPENS_RESOLVED = bool(0)", FAST),
     ("rule 0 needs an uncaptured hold", "orchestrator/rules.py",
      '    return bool(result) and result.get("payment", {}).get("state") == "authorized"',
      "    return bool(result)", FAST),

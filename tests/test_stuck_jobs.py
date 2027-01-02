@@ -215,3 +215,34 @@ def test_a_hand_over_waits_out_a_case_busy_for_hours(store, clock, scratch_datab
         release()
     run_for(runner, clock, minutes=70, step_s=600)
     assert store.get(key.case_id).status is CaseStatus.NEEDS_REVIEW
+
+
+# --- recheck 2, F4: the rule that a hand-over reopens a resolved case ------------------------------
+
+def test_a_stuck_screening_reopens_a_resolved_case_for_a_person(store, clock):
+    """The screening of a message could not run, and staff resolved the case meanwhile. The
+    message may report a safety problem nobody has seen, so the hand-over reopens the case into
+    needs_review (workflow_turn.HAND_OVER_REOPENS_RESOLVED) instead of leaving it resolved."""
+    from resolvelane.services import support_desk
+    from resolvelane.services.workflow_turn import WorkflowDesk
+    from resolvelane.services.support_chat import handle_message
+    from resolvelane.recognition import load_recognizer
+    from resolvelane.simulator.fixtures import ORDERS
+    from resolvelane.simulator.order_source import InMemoryOrderSource
+
+    orch = workflow_orchestrator(store)
+    desk = WorkflowDesk(orch)
+    turn = handle_message(store, InMemoryOrderSource(ORDERS), load_recognizer(), CUSTOMER,
+                          "what are your opening hours", workflows=desk)
+    support_desk.resolve(store, "demo-agent-301", turn.case_id, "answered", close_workflows=orch.close_case)
+    assert store.get(turn.case_id).status is CaseStatus.RESOLVED
+
+    def screening_down(job):
+        raise ConnectionError("classifier unreachable")
+
+    runner = JobRunner(orch, screen=screening_down)
+    run_for(runner, clock, minutes=12 * 60, step_s=600)
+    case = store.get(turn.case_id)
+    assert case.status is CaseStatus.NEEDS_REVIEW
+    assert case.transitions[-1].from_status is CaseStatus.RESOLVED
+    assert any("screen_input keeps failing" in note for note in case.review_notes)

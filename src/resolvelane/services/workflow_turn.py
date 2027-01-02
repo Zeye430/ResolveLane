@@ -118,13 +118,26 @@ class CaseQueueHandoffs:
             self._deferred.reset(token)
 
 
+# Rule: a hand-over reopens a resolved case into needs_review (a deliberate choice, recheck 2 F4).
+# A hand-over means a person must act now. The case in point is a screening job that could not
+# run while staff resolved the case: the message it screens may report a safety problem nobody has
+# seen, so the case goes back in front of a person rather than stay resolved. Resolving again is
+# one click; a missed safety report is not recoverable.
+HAND_OVER_REOPENS_RESOLVED = True
+
+
 def to_review(case, now, note: str) -> None:
-    """Put the case in front of a person (v1's queue) with the hand-off's reason."""
+    """Put the case in front of a person (v1's queue) with the hand-off's reason; a resolved case
+    is reopened (HAND_OVER_REOPENS_RESOLVED)."""
     from resolvelane.domain.case import CaseStatus
 
     if note not in case.review_notes:
         case.review_notes.append(note)
+    if case.status is CaseStatus.RESOLVED and not HAND_OVER_REOPENS_RESOLVED:
+        return
     if case.status is not CaseStatus.NEEDS_REVIEW:
+        if case.status is CaseStatus.RESOLVED:
+            logger.info("case_reopened_by_hand_over case=%s note=%s", case.case_id, note)
         case.move_to(CaseStatus.NEEDS_REVIEW, now, "assistant", None, f"Hand-off: {note}")
 
 
