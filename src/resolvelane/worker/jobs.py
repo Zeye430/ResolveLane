@@ -5,8 +5,8 @@ case does its I/O first, with no transaction open, then applies the outcome and 
 done in **one** unit of work holding the case lock, so the outcome and the completion commit
 together; a retried job finds its event already claimed (``workflow_events``) and does nothing.
 A handler that raises is retried with backoff. A job a workflow waits on (its events, timers,
-effects, order commands and screening) is never given up: it keeps retrying at the longest
-backoff and is reported ``stuck``, because a dead one would leave its workflow waiting forever.
+effects, order commands and screening) is never given up: it keeps retrying, backing off up to an
+hour, and is reported ``stuck``, because a dead one would leave its workflow waiting forever.
 Other jobs, and a cancel poll (the workflow's timer sends the next one), are ``dead`` after 5.
 A cancel whose answer is lost (a timeout, a 5xx) is treated as pending and polled by its command
 ID; a poll that finds no such command sends the cancel again under the same idempotency key.

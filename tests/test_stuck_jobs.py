@@ -104,3 +104,17 @@ def test_a_remedy_of_nothing_in_a_job_hands_the_case_to_a_person(store, clock, m
     case = store.get(key.case_id)
     assert case.status is CaseStatus.NEEDS_REVIEW
     assert any("RemedyInvalid" in note for note in case.review_notes)
+
+
+def test_a_stuck_job_backs_off_beyond_two_minutes_up_to_an_hour(store, clock):
+    jobs = JobStore(store)
+    jobs.enqueue("workflow_timer", {}, dedup_key="t")
+    delays = []
+    for _ in range(10):
+        [job] = jobs.claim(clock(), limit=1)
+        jobs.fail(job, "boom", clock(), give_up=False)
+        [row] = jobs.jobs("workflow_timer")
+        delay = (row["ready_at"] - clock()).total_seconds()
+        delays.append(int(delay))
+        clock.advance(seconds=delay)
+    assert delays == [2, 8, 30, 120, 240, 480, 960, 1920, 3600, 3600]

@@ -6,7 +6,7 @@ its job once, however often it is retried. A claim takes a lease with a fresh to
 token can finish or fail the job, so a worker that lost its lease cannot overwrite a newer
 attempt. A job that fails ``MAX_ATTEMPTS`` times is ``dead``, with its error, and never blocks
 other jobs, unless its caller says it must not give up (a workflow waits on it): then it stays
-``ready`` and is retried at the longest backoff for as long as it fails, reported as ``stuck``.
+``ready`` and is retried, backing off up to an hour, for as long as it fails (``stuck``).
 """
 
 from __future__ import annotations
@@ -21,6 +21,14 @@ from resolvelane.store.cases import CaseStore, _utc
 
 MAX_ATTEMPTS = 5
 BACKOFF_S = (2, 8, 30, 120)
+MAX_BACKOFF_S = 3600      # a stuck job's delay doubles from 120 s up to an hour
+
+
+def backoff_s(attempts: int) -> int:
+    """The delay after the ``attempts``-th failure."""
+    if attempts <= len(BACKOFF_S):
+        return BACKOFF_S[attempts - 1]
+    return min(MAX_BACKOFF_S, BACKOFF_S[-1] * 2 ** (attempts - len(BACKOFF_S)))
 
 
 class JobStore:
@@ -73,7 +81,7 @@ class JobStore:
         one that retrying cannot fix, is ``dead`` at once."""
         spent = job.attempts >= MAX_ATTEMPTS
         dead = (spent and give_up) or permanent
-        delay = BACKOFF_S[min(job.attempts, len(BACKOFF_S)) - 1]
+        delay = backoff_s(job.attempts)
         with self.cases.database.connection() as connection, connection.transaction():
             connection.execute(
                 "UPDATE jobs SET state = %s, ready_at = %s, last_error = %s, lease_token = NULL, lease_until = NULL, "
