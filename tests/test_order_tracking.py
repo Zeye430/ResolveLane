@@ -100,3 +100,26 @@ def test_progress_checks_stop_after_six_hours(store, clock):
         checks += 1
     assert orch.workflows.workflow(key).state == "closed"
     assert checks <= 61
+
+
+@pytest.mark.parametrize("cancelled_by", ["platform", "merchant"])
+def test_a_progress_check_that_sees_a_platform_cancel_opens_the_cancellation(store, clock, cancelled_by):
+    """Recheck B: the check runs after the cancel is projected but before its event's job: the
+    cancellation still opens and the hold is voided."""
+    from resolvelane.orchestrator.engine import Orchestrator
+    from resolvelane.orchestrator.ports import Ports
+    from resolvelane.orchestrator.stub_effects import InMemoryEffects, JobRemedies
+    from resolvelane.store.jobs import JobStore
+
+    orch = Orchestrator(store, Ports(JobRemedies(JobStore(store))))
+    key = tracking(orch, store, clock)
+    cancelled = {**snapshot(seq=2, stage="cancelled", payment_state="authorized", source_ts=clock()),
+                 "cancelled_by": cancelled_by}
+    project(store, cancelled)                                  # its cancelled_by_platform job waits
+    clock.advance(minutes=6)
+    check(orch, key)
+    effects = InMemoryEffects()
+    JobRunner(orch, effects=effects).run_until_idle()
+    states = {w.reason: w.state for w in orch.workflows.workflows(key.case_id)}
+    assert states == {"where_is_my_order": "closed", "cancellation": "remedy_issued"}
+    assert [r.rung for r in effects.effects()] == ["void"]

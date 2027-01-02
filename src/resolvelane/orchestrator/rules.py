@@ -213,6 +213,14 @@ def order_cancelled(step: "Step") -> bool:
 
 
 @guard
+def cancelled_by_others(step: "Step") -> bool:
+    """The projection shows the platform or the merchant cancelled the order (what the
+    ``cancelled_by_platform`` event says, for a check that runs before that event's job)."""
+    order = step.order() or {}
+    return order.get("stage") == "cancelled" and order.get("cancelled_by") in ("platform", "merchant")
+
+
+@guard
 def nothing_to_release(step: "Step") -> bool:
     """The cancelled order's payment was refunded or voided already, or there is no amount to
     release: there is no remedy to issue or propose (never a second full refund)."""
