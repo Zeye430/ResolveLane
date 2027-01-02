@@ -13,7 +13,8 @@ ID; a poll that finds no such command sends the cancel again under the same idem
 
 A person hears about a workflow job that cannot finish: its case goes to the staff queue once,
 when the job becomes ``stuck``, and at once, with the job ``dead``, when the failure is one that
-retrying cannot fix (a 4xx answer, a remedy of nothing).
+retrying cannot fix (a 4xx answer, a remedy of nothing). The hand-over is a ``hand_over`` job
+queued in the failure's own transaction and retried until the case can be had.
 """
 
 from __future__ import annotations
@@ -44,7 +45,9 @@ WORKFLOW_JOBS = frozenset({"workflow_event", "workflow_timer", "remedy_effect", 
 
 
 def _gives_up(job: Job) -> bool:
-    """Whether a job may be left dead after MAX_ATTEMPTS."""
+    """Whether a job may be left dead after MAX_ATTEMPTS. A hand-over never is."""
+    if job.kind == "hand_over":
+        return False
     return job.kind not in WORKFLOW_JOBS or job.payload.get("operation") == "poll_cancel"
 
 
@@ -86,7 +89,8 @@ class JobRunner:
         return self.orchestrator.jobs
 
     def handlers(self) -> dict[str, Callable[[Job], None]]:
-        handlers = {"workflow_event": self.workflow_event, "workflow_timer": self.workflow_timer}
+        handlers = {"workflow_event": self.workflow_event, "workflow_timer": self.workflow_timer,
+                    "hand_over": self.hand_over}
         if self.effects is not None:
             handlers["remedy_effect"] = self.remedy_effect
         if self.order_service is not None:
@@ -114,32 +118,38 @@ class JobRunner:
             except Exception as error:
                 text = f"{type(error).__name__}: {error}"
                 permanent = job.kind in WORKFLOW_JOBS and _permanent(error)
-                state = self.jobs.fail(job, text, self.cases.clock(), give_up=_gives_up(job), permanent=permanent)
+                note = None
+                if job.kind in WORKFLOW_JOBS and job.payload.get("case_id"):
+                    if permanent:
+                        note = f"{job.kind} cannot finish ({text[:200]}); a person must take it over"
+                    elif job.attempts >= MAX_ATTEMPTS and not _gives_up(job):
+                        # attempts >= 5, not == 5: a lost attempt (a worker that died) skips no hand-over;
+                        # the hand-over job's dedup key makes it once.
+                        note = f"{job.kind} keeps failing ({text[:200]}); it is retried, but a person should look"
+                hand_over = None if note is None else {
+                    "case_id": job.payload["case_id"], "reason": job.payload.get("reason"),
+                    "instance": job.payload.get("instance"), "note": note, "job_kind": job.kind}
+                state = self.jobs.fail(job, text, self.cases.clock(), give_up=_gives_up(job), permanent=permanent,
+                                       hand_over=hand_over)
                 metrics.JOBS.labels(job.kind, state).inc()
                 logger.warning("job_failed kind=%s job=%s attempts=%d state=%s error=%s", job.kind, job.job_id,
                                job.attempts, state, type(error).__name__, exc_info=state in ("dead", "stuck"))
-                if permanent:
-                    self._hand_over(job, f"{job.kind} cannot finish ({text[:200]}); a person must take it over")
-                elif state == "stuck" and job.attempts == MAX_ATTEMPTS:
-                    self._hand_over(job, f"{job.kind} keeps failing ({text[:200]}); it is retried, but a "
-                                         "person should look")
             if self.after_each is not None:
                 self.after_each()
         return ran
 
-    def _hand_over(self, job: Job, note: str) -> None:
-        """Put the job's case in front of a person (the P1 hand-off: owner and staff queue)."""
+    def hand_over(self, job: Job) -> None:
+        """Put a failed job's case in front of a person (the P1 hand-off: owner and staff queue),
+        in one unit of work with this job's completion. Queued with the failure; retried, never
+        dead, until the case can be had (a busy case only delays it)."""
         payload = job.payload
-        if not payload.get("case_id"):
-            return
         key = WorkflowKey(payload["case_id"], payload.get("reason") or "screening", int(payload.get("instance") or 0))
         machine = self.orchestrator.machines.get(key.reason)
-        try:
-            with self.cases.write(case_key(key.case_id)):
-                self.orchestrator.ports.handoffs.hand_off(key, machine.priority if machine else "GENERAL", note)
-            metrics.JOBS.labels(job.kind, "handed_over").inc()
-        except Exception:
-            logger.exception("job_hand_over_failed kind=%s job=%s", job.kind, job.job_id)
+        with self.cases.write(case_key(key.case_id)):
+            self.orchestrator.ports.handoffs.hand_off(key, machine.priority if machine else "GENERAL",
+                                                      payload["note"])
+            self.jobs.finish(job)
+        metrics.JOBS.labels(payload.get("job_kind", "unknown"), "handed_over").inc()
 
     def run_until_idle(self, rounds: int = 50) -> int:
         total = 0

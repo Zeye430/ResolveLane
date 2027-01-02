@@ -135,3 +135,83 @@ def test_the_runner_beats_after_every_job(store, clock):
         JobStore(store).enqueue("probe", {"n": n}, dedup_key=f"probe-{n}")
     runner.run_once()
     assert beats == [1, 2, 3]
+
+
+# --- recheck 2, F1: a hand-over is never lost ------------------------------------------------------
+
+def hold_case_lock(store, case_id):
+    """Another request holding the case (a busy case): returns the release."""
+    import threading
+
+    from resolvelane.store.cases import case_key
+
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with store.write(case_key(case_id)):
+            held.set()
+            release.wait(30)
+
+    thread = threading.Thread(target=hold)
+    thread.start()
+    held.wait(10)
+
+    def done():
+        release.set()
+        thread.join(10)
+    return done
+
+
+def test_a_permanent_failure_is_handed_over_even_when_the_case_is_busy(store, clock, scratch_database):
+    orch, effects, runner, key = cancel_setup(store, clock)
+    effects.execute = lambda request: (_ for _ in ()).throw(status_error(409))
+    runner.run_once(limit=1)                                 # the cancel: the void's effect job is queued
+    assert [row["state"] for row in JobStore(store).jobs("remedy_effect")] == ["ready"]
+    scratch_database.lock_timeout_s = 0.3
+    release = hold_case_lock(store, key.case_id)
+    try:
+        runner.run_until_idle()                              # the effect fails; the case is locked
+    finally:
+        release()
+    assert store.get(key.case_id).status is not CaseStatus.NEEDS_REVIEW
+    run_for(runner, clock, minutes=10)                       # the hand-over is retried
+    case = store.get(key.case_id)
+    assert case.status is CaseStatus.NEEDS_REVIEW
+    assert sum("remedy_effect" in note for note in case.review_notes) == 1
+    assert [row["state"] for row in JobStore(store).jobs("remedy_effect")] == ["dead"]
+
+
+def test_a_stuck_job_is_handed_over_even_if_its_fifth_attempt_was_lost(store, clock):
+    """The worker died during attempt 5 (its lease ran out), so the job fails at 4 and then 6."""
+    orch, effects, runner, key = cancel_setup(store, clock)
+    effects.execute = lambda request: (_ for _ in ()).throw(ConnectionError("wallet unreachable"))
+    jobs = JobStore(store)
+    for _ in range(4):
+        runner.run_until_idle()
+        clock.advance(minutes=3)
+    [job] = jobs.claim(clock(), kinds=("remedy_effect",), limit=1)   # attempt 5, then the worker dies
+    assert job.attempts == MAX_ATTEMPTS
+    clock.advance(minutes=1)
+    run_for(runner, clock, minutes=20)
+    case = store.get(key.case_id)
+    assert case.status is CaseStatus.NEEDS_REVIEW
+    assert sum("remedy_effect" in note for note in case.review_notes) == 1
+
+
+def test_a_hand_over_waits_out_a_case_busy_for_hours(store, clock, scratch_database):
+    """The hand-over job itself is never dead: it waits for the case however often it is busy."""
+    orch, effects, runner, key = cancel_setup(store, clock)
+    effects.execute = lambda request: (_ for _ in ()).throw(status_error(409))
+    runner.run_once(limit=1)
+    scratch_database.lock_timeout_s = 0.2
+    release = hold_case_lock(store, key.case_id)
+    try:
+        for _ in range(MAX_ATTEMPTS + 2):
+            runner.run_until_idle()
+            clock.advance(hours=1, minutes=1)
+        [hand_over] = [row for row in JobStore(store).jobs("hand_over") if row["payload"]["job_kind"] == "remedy_effect"]
+        assert hand_over["state"] == "ready" and hand_over["attempts"] > MAX_ATTEMPTS
+    finally:
+        release()
+    run_for(runner, clock, minutes=70, step_s=600)
+    assert store.get(key.case_id).status is CaseStatus.NEEDS_REVIEW

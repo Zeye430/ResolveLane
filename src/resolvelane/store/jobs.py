@@ -75,19 +75,27 @@ class JobStore:
                              (self.cases.clock(), job.job_id, job.lease_token)).fetchone()
         return row is not None
 
-    def fail(self, job: Job, error: str, now: datetime, *, give_up: bool = True, permanent: bool = False) -> str:
+    def fail(self, job: Job, error: str, now: datetime, *, give_up: bool = True, permanent: bool = False,
+             hand_over: dict | None = None) -> str:
         """Back off, or give up after MAX_ATTEMPTS. Returns ``ready``, ``dead``, or ``stuck`` (past
         MAX_ATTEMPTS but kept ``ready`` because ``give_up`` is false). A ``permanent`` failure,
-        one that retrying cannot fix, is ``dead`` at once."""
+        one that retrying cannot fix, is ``dead`` at once. ``hand_over`` (a payload) queues a
+        ``hand_over`` job in the same transaction as the failure, once per job (its dedup key is
+        the flag), so a busy case or a worker that dies cannot lose it."""
         spent = job.attempts >= MAX_ATTEMPTS
         dead = (spent and give_up) or permanent
         delay = backoff_s(job.attempts)
         with self.cases.database.connection() as connection, connection.transaction():
-            connection.execute(
+            row = connection.execute(
                 "UPDATE jobs SET state = %s, ready_at = %s, last_error = %s, lease_token = NULL, lease_until = NULL, "
-                "finished_at = %s WHERE job_id = %s AND lease_token = %s",
+                "finished_at = %s WHERE job_id = %s AND lease_token = %s RETURNING 1 AS ok",
                 ("dead" if dead else "ready", now + timedelta(seconds=delay), error[:500], now if dead else None,
-                 job.job_id, job.lease_token))
+                 job.job_id, job.lease_token)).fetchone()
+            if row is not None and hand_over is not None:
+                connection.execute(
+                    "INSERT INTO jobs (job_id, kind, payload, ready_at, dedup_key, created_at) "
+                    "VALUES (%s, 'hand_over', %s, %s, %s, %s) ON CONFLICT (dedup_key) DO NOTHING",
+                    (uuid.uuid4(), Jsonb(hand_over), now, f"hand_over:{job.job_id}", now))
         return "dead" if dead else "stuck" if spent else "ready"
 
     def retry_later(self, job: Job, at: datetime) -> None:
