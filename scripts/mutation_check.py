@@ -14,7 +14,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src" / "resolvelane"
 FAST = ["tests/test_money_guards.py", "tests/test_orchestrator.py", "tests/test_cancellation.py",
-        "tests/test_workflow_turn.py", "tests/test_reason_paths.py"]
+        "tests/test_workflow_turn.py", "tests/test_reason_paths.py", "tests/test_one_compensation.py",
+        "tests/test_order_tracking.py", "tests/test_stuck_jobs.py"]
 
 # (name, file, the guard as written, the guard removed, tests)
 MUTATIONS = [
@@ -68,6 +69,33 @@ MUTATIONS = [
     ("a reused form ID is refused", "orchestrator/inputs.py",
      "            if same != (key.case_id, key.reason, key.instance, workflow.order_id, form.items):",
      "            if False:", FAST),
+    ("the order lock in already_released", "orchestrator/rules.py",
+     "        step.orchestrator.cases.lock(order_key(step.workflow.order_id))\n    return any(key != step.workflow.key",
+     "        pass\n    return any(key != step.workflow.key", ["tests/test_money_guards.py"]),
+    ("an approved v1 refund counts", "store/workflows.py",
+     "status IN ('proposed', 'approved')", "status IN ('proposed')", FAST),
+    ("nothing to release is already cancelled", "orchestrator/rules.py",
+     '    return payment.get("state") in ("refunded", "voided") or int(payment.get("amount_minor") or 0) <= 0',
+     "    return False", FAST),
+    ("v1 proposal refuses a second compensation", "services/support_desk.py",
+     "        _refuse_second_compensation(cases, case.order_id)\n", "", FAST),
+    ("v1 approval refuses a second compensation", "services/support_desk.py",
+     "        _refuse_second_compensation(cases, refund.order_id)\n", "", FAST),
+    ("v1 draft dropped after a workflow remedy", "services/support_chat.py",
+     "    existing = support_desk.workflow_remedy(cases, order.order_id)\n    if existing is not None:",
+     "    existing = None\n    if existing is not None:", FAST),
+    ("a platform cancel seen by the progress check opens the cancellation", "orchestrator/reasons/where_is_my_order.yaml",
+     "guard: cancelled_by_others, to: closed, effect: open_cancellation}", "guard: cancelled_by_others, to: closed}",
+     FAST),
+    ("item claims need an item", "orchestrator/inputs.py",
+     "        if key.reason in ITEM_CLAIMS and not items:", "        if False:", FAST),
+    ("a 4xx is permanent", "worker/jobs.py",
+     "    return isinstance(error, httpx.HTTPStatusError) and 400 <= error.response.status_code < 500",
+     "    return False and isinstance(error, httpx.HTTPStatusError) and 400 <= error.response.status_code < 500",
+     FAST),
+    ("a stuck job reaches a person", "worker/jobs.py",
+     '                elif state == "stuck" and job.attempts == MAX_ATTEMPTS:',
+     "                elif False:", FAST),
     ("rule 0 needs an uncaptured hold", "orchestrator/rules.py",
      '    return bool(result) and result.get("payment", {}).get("state") == "authorized"',
      "    return bool(result)", FAST),

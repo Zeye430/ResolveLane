@@ -236,3 +236,72 @@ def test_an_item_claim_without_items_is_refused(store, reason):
     with pytest.raises(inputs.InputRefused, match="at least one item"):
         inputs.submit_form(orch, CUSTOMER, workflow.key, uuid.uuid4(), [])
     assert orch.workflows.workflow(workflow.key).state == "collect_items"
+
+
+# --- recheck: three guards the reviewer removed without a test failing ---------------------------
+
+def test_one_void_per_order_holds_under_a_race(scratch_database, reopen, clock):
+    """[race] The platform cancels an order two cases are about; both workflows get the event at
+    once, in two processes, 100 times: one void each time (the order lock in already_released)."""
+    from resolvelane.domain.workflow import Event, event_id_for
+
+    store = CaseStore(scratch_database, clock=clock)
+    other = CaseStore(reopen(scratch_database), clock=clock)
+    remedies = RecordingRemedies()
+    orchs = (orchestrator(store, remedies), orchestrator(other, remedies))
+    for iteration in range(100):
+        order_id = f"race-void-{iteration}"
+        placed = snapshot(order_id=order_id, stage="placed", payment_state="authorized", at=clock(), source_ts=clock())
+        project(store, placed)
+        keys = []
+        for orch in orchs:
+            workflow = open_workflow(orch, new_case(store), "cancellation")
+            inputs.select_order(orch, CUSTOMER, workflow.key, order_id, action_id=f"pick-{iteration}")
+            keys.append(workflow.key)
+        project(store, {**placed, "seq": 2, "stage": "cancelled", "cancelled_by": "platform"})
+        before, barrier, errors = len(remedies.requests), threading.Barrier(2), []
+
+        def deliver(orch, key):
+            try:
+                barrier.wait(5)
+                orch.deliver(key, Event("cancelled_by_platform", "order_event",
+                                        event_id_for("order", order_id, "cancelled_by_platform"),
+                                        {"order_id": order_id, "stage": "cancelled",
+                                         "payment": {"state": "authorized", "amount_minor": 1000}}))
+            except Exception as error:
+                errors.append(error)
+
+        threads = [threading.Thread(target=deliver, args=(orch, key)) for orch, key in zip(orchs, keys)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+        assert errors == [], (iteration, errors)
+        assert [r.rung for r in remedies.requests[before:]] == ["void"], iteration
+        clock.advance(minutes=1)
+
+
+def test_an_approved_v1_refund_also_blocks_the_automatic_credit(store):
+    from resolvelane.refunds import RefundProposal
+    from resolvelane.services import support_desk
+    from resolvelane.services.support_chat import handle_message
+    from resolvelane.recognition import load_recognizer
+    from resolvelane.simulator.fixtures import ORDERS
+    from resolvelane.simulator.order_source import InMemoryOrderSource
+
+    wrap = {"item_id": "item-1", "name": "Vegetable wrap", "quantity": 2, "unit_price_minor": 950}
+    project(store, snapshot("demo-order-1001", customer_id="demo-customer-101", items=[wrap],
+                            packing_exceptions=[("item-1", 1)]))
+    orders = InMemoryOrderSource(ORDERS)
+    turn = handle_message(store, orders, load_recognizer(), "demo-customer-101", "One of my wraps is missing.",
+                          None, "demo-order-1001")
+    refund = support_desk.propose_refund(store, orders, "demo-agent-301", turn.case_id,
+                                         RefundProposal((("item-1", 1),), False, "Missing wrap"))
+    support_desk.approve_refund(store, orders, "demo-agent-302", refund.refund_id, 1)
+    remedies = RecordingRemedies()
+    orch = orchestrator(store, remedies)
+    workflow = open_workflow(orch, new_case(store, "demo-customer-101"), "missing_items")
+    inputs.select_order(orch, "demo-customer-101", workflow.key, "demo-order-1001", action_id="pick")
+    inputs.submit_form(orch, "demo-customer-101", workflow.key, uuid.uuid4(), [("item-1", 1)])
+    assert orch.workflows.workflow(workflow.key).state == "awaiting_approval"
+    assert remedies.requests == []
