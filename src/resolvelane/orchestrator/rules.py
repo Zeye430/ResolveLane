@@ -224,10 +224,19 @@ def cancelled_by_others(step: "Step") -> bool:
 
 @guard
 def nothing_to_release(step: "Step") -> bool:
-    """The cancelled order's payment was refunded or voided already, or there is no amount to
-    release: there is no remedy to issue or propose (never a second full refund)."""
+    """The cancelled order's payment was refunded or voided already, or its amount is 0: there is
+    no remedy to issue or propose (never a second full refund). An answer without the payment
+    or its amount is unknown, not 0: it goes on to a person."""
     payment = cancel_result(step).get("payment") or {}
-    return payment.get("state") in ("refunded", "voided") or int(payment.get("amount_minor") or 0) <= 0
+    if payment.get("state") in ("refunded", "voided"):
+        return True
+    return payment.get("amount_minor") is not None and int(payment["amount_minor"]) <= 0
+
+
+@guard
+def payment_unknown(step: "Step") -> bool:
+    """The cancel's record has no payment amount (a real order service may leave it out)."""
+    return (cancel_result(step).get("payment") or {}).get("amount_minor") is None
 
 
 @guard
@@ -382,6 +391,15 @@ def _hand_off(step: "Step", priority: str, note: str) -> None:
 @effect
 def hand_off(step: "Step") -> None:
     _hand_off(step, step.machine.priority, f"{step.workflow.reason}: a person is needed")
+
+
+@effect
+def queue_unknown_payment(step: "Step") -> None:
+    """The cancelled order's payment is unknown: a person decides, and the case is in their queue."""
+    step.context["payment_unknown"] = True
+    queue_for_approval(step)
+    _hand_off(step, step.machine.priority, f"{step.workflow.reason}: the order was cancelled, but the answer had "
+                                           "no payment amount; check the payment before deciding")
 
 
 @effect

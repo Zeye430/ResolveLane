@@ -459,3 +459,28 @@ def test_cancelling_an_order_worth_nothing_finishes_its_command(store, clock):
     assert orch.workflows.workflow(key).state == "already_cancelled"
     assert [row["state"] for row in JobStore(store).jobs("order_command")] == ["done"]
     assert effects.effects() == []
+
+
+def test_a_cancel_answer_without_a_payment_goes_to_a_person(store, clock):
+    """Recheck 2, F2: no payment block means the amount is unknown, not 0: a person decides,
+    instead of closing the cancellation as already_cancelled with nothing released."""
+    orch, sim, effects, runner, key = setup(store, clock)
+    service = runner.order_service
+
+    class NoPayment:
+        def cancel(self, *args):
+            answer = service.cancel(*args)
+            return {name: value for name, value in answer.items() if name != "payment"}
+
+        def __getattr__(self, name):
+            return getattr(service, name)
+
+    runner.order_service = NoPayment()
+    inputs.press(orch, CUSTOMER, key, "cancel", action_id="press-1")
+    runner.run_until_idle()
+    workflow = orch.workflows.workflow(key)
+    assert workflow.state == "awaiting_approval"
+    assert effects.effects() == []
+    transitions = [row["event"] for row in orch.workflows.transitions(key)]
+    assert transitions[-1] == "evaluated"
+    assert workflow.context.get("payment_unknown") is True

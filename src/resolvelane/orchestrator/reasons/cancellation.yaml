@@ -40,6 +40,7 @@ workflow:
     - {from: cancel_timed_out, on: cancel_poll, to: cancel_timed_out, effect: poll_cancel}
     - {from: [cancel_timed_out, cancel_unanswered], on: staff_closed, to: closed}
     - {from: cancelled, on: evaluated, guard: nothing_to_release, to: already_cancelled}
+    - {from: cancelled, on: evaluated, guard: payment_unknown, to: awaiting_approval, effect: queue_unknown_payment}
     - {from: cancelled, on: evaluated, guard: already_released, to: already_cancelled}
     - {from: cancelled, on: evaluated, guard: hold_uncaptured, to: remedy_pending, effect: issue_void}
     - {from: cancelled, on: evaluated, guard: captured_refund_auto, to: remedy_pending, effect: issue_auto_remedy}
