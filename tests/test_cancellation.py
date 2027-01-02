@@ -397,3 +397,65 @@ def test_a_slow_job_does_not_let_another_worker_repeat_the_jobs_after_it(store, 
         JobStore(store).enqueue("probe", {"n": n}, dedup_key=f"probe-{n}")
     first.run_once()
     assert sorted(runs) == [0, 1, 2]
+
+
+# --- recheck A and C: nothing left to release is already cancelled ---------------------------------
+
+def cancelled_order(store, clock, payment_state, total=1500, order_id="demo-order-2206"):
+    items = [{"item_id": "curry", "name": "Curry", "quantity": 1, "unit_price_minor": total}]
+    project(store, snapshot(order_id=order_id, stage="cancelled", payment_state=payment_state, at=clock(),
+                            items=items, source_ts=clock()))
+    return order_id
+
+
+@pytest.mark.parametrize("payment_state", ["refunded", "voided"])
+def test_an_order_whose_payment_was_already_released_is_already_cancelled(store, clock, payment_state):
+    """Recheck A: never a second full refund for an order already refunded or voided."""
+    order_id = cancelled_order(store, clock, payment_state)
+    effects = InMemoryEffects()
+    orch = Orchestrator(store, Ports(JobRemedies(JobStore(store))))
+    workflow = open_workflow(orch, new_case(store), "cancellation")
+    inputs.select_order(orch, CUSTOMER, workflow.key, order_id, action_id="pick")
+    JobRunner(orch, effects=effects).run_until_idle()
+    workflow = orch.workflows.workflow(workflow.key)
+    assert workflow.state == "already_cancelled" and "proposal" not in workflow.context
+    assert effects.effects() == [] and orch.blockers(workflow.case_id) == []
+
+
+def test_the_refunded_demo_order_in_chat_is_already_cancelled(store):
+    """The reviewer's scenario: demo-order-1004 (cancelled, refunded), scripted agent."""
+    from resolvelane.services.support_chat import handle_message
+    from resolvelane.services.workflow_turn import WorkflowDesk, workflow_orchestrator
+    from resolvelane.orchestrator.agent import ScriptedAgent
+    from resolvelane.recognition import load_recognizer
+    from resolvelane.simulator.fixtures import ORDERS
+    from resolvelane.simulator.order_service import v1_snapshot
+    from resolvelane.simulator.order_source import InMemoryOrderSource
+
+    order = next(order for order in ORDERS if order.order_id == "demo-order-1004")
+    project(store, v1_snapshot(order))
+    desk = WorkflowDesk(workflow_orchestrator(store), agent=ScriptedAgent())
+    turn = handle_message(store, InMemoryOrderSource(ORDERS), load_recognizer(), order.customer_id,
+                          "Why was my order demo-order-1004 cancelled?", workflows=desk)
+    workflow = {w.reason: w for w in desk.orchestrator.workflows.workflows(turn.case_id)}["cancellation"]
+    assert workflow.state == "already_cancelled"
+    assert "proposal" not in workflow.context
+
+
+def test_a_cancelled_order_worth_nothing_is_already_cancelled(store, clock):
+    """Recheck C, chat side: choosing such an order no longer fails."""
+    order_id = cancelled_order(store, clock, "authorized", total=0)
+    orch = Orchestrator(store, Ports(JobRemedies(JobStore(store))))
+    workflow = open_workflow(orch, new_case(store), "cancellation")
+    inputs.select_order(orch, CUSTOMER, workflow.key, order_id, action_id="pick")
+    assert orch.workflows.workflow(workflow.key).state == "already_cancelled"
+
+
+def test_cancelling_an_order_worth_nothing_finishes_its_command(store, clock):
+    """Recheck C, worker side: the command job finishes instead of failing for ever."""
+    orch, sim, effects, runner, key = setup(store, clock, total=0)
+    inputs.press(orch, CUSTOMER, key, "cancel", action_id="press-1")
+    runner.run_until_idle()
+    assert orch.workflows.workflow(key).state == "already_cancelled"
+    assert [row["state"] for row in JobStore(store).jobs("order_command")] == ["done"]
+    assert effects.effects() == []

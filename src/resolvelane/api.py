@@ -33,6 +33,7 @@ from resolvelane.tracing import TraceMiddleware, configure_tracing
 from resolvelane.domain.workflow import Workflow, WorkflowKey
 from resolvelane.orchestrator import inputs as workflow_inputs
 from resolvelane.orchestrator.agent import load_workflow_agent
+from resolvelane.orchestrator.rules import RemedyInvalid
 from resolvelane.services.workflow_turn import WorkflowDesk, workflow_orchestrator
 from resolvelane.schemas import (CaseListView, CaseView, ChatRequest, ChatResponse, CitationView, ClaimFormRequest,
                                  CustomerOrderView, CustomerRefundView, ErrorResponse, EvalReportListView,
@@ -277,7 +278,7 @@ def create_app(token_registry: TokenRegistry | None = None, order_source: OrderS
                                   request.app.state.summaries, _workflows(request), body.reason)
         except CaseNotFound:
             raise HTTPException(404, "Case not found") from None
-        except OrderMismatch as error:
+        except (OrderMismatch, RemedyInvalid) as error:
             raise HTTPException(409, str(error)) from None
         except IdempotencyKeyReused:
             raise HTTPException(422, "This Idempotency-Key was already used for a different request") from None
@@ -336,7 +337,7 @@ def create_app(token_registry: TokenRegistry | None = None, order_source: OrderS
             apply(desk.orchestrator, key)
         except workflow_inputs.NotFound:
             raise HTTPException(404, "Not found") from None
-        except workflow_inputs.InputRefused as error:
+        except (workflow_inputs.InputRefused, RemedyInvalid) as error:
             raise HTTPException(409, str(error)) from None
         return _workflow_view(desk, desk.orchestrator.workflows.workflow(key))
 

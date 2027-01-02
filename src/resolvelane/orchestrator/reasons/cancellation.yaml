@@ -3,7 +3,8 @@
 # automatic at any amount (rule 0). Cancelled after capture: a refund, automatic within the band
 # limit. Already accepted: explain; a person reviews on request. Pending: wait, promise nothing;
 # after 10 minutes a person takes over while polling goes on for a day, so a late cancel is seen.
-# An order already cancelled by someone else is a cancelled order (one void per order).
+# An order already cancelled by someone else is a cancelled order (one void per order). A payment
+# already refunded or voided, or nothing to release, is already cancelled: no remedy at all.
 reason: cancellation
 priority: MONEY
 window_hours: 48
@@ -38,6 +39,7 @@ workflow:
     - {from: cancel_timed_out, on: cancel_poll, guard: cancel_poll_expired, to: cancel_unanswered}
     - {from: cancel_timed_out, on: cancel_poll, to: cancel_timed_out, effect: poll_cancel}
     - {from: [cancel_timed_out, cancel_unanswered], on: staff_closed, to: closed}
+    - {from: cancelled, on: evaluated, guard: nothing_to_release, to: already_cancelled}
     - {from: cancelled, on: evaluated, guard: already_released, to: already_cancelled}
     - {from: cancelled, on: evaluated, guard: hold_uncaptured, to: remedy_pending, effect: issue_void}
     - {from: cancelled, on: evaluated, guard: captured_refund_auto, to: remedy_pending, effect: issue_auto_remedy}
@@ -68,7 +70,7 @@ replies:
   cancel_pending: "We have asked the restaurant to cancel your order and are waiting for their answer. I'll update you here."
   cancel_timed_out: "The restaurant hasn't answered yet. A support agent is following up and will update you here."
   cancel_unanswered: "The restaurant hasn't answered yet. A support agent is following up and will update you here."
-  already_cancelled: "This order has already been cancelled. Its payment is released automatically."
+  already_cancelled: "This order has already been cancelled, and its payment is handled with that cancellation. If a charge still looks wrong, ask for a person."
   awaiting_approval: "A support agent will review your request; you'll see their answer here."
   remedy_pending: "Your order was cancelled. The payment is being released; I'll confirm here when it's done."
   remedy_issued: "Your order was cancelled and the payment has been released."

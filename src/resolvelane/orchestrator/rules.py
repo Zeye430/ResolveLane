@@ -213,6 +213,14 @@ def order_cancelled(step: "Step") -> bool:
 
 
 @guard
+def nothing_to_release(step: "Step") -> bool:
+    """The cancelled order's payment was refunded or voided already, or there is no amount to
+    release: there is no remedy to issue or propose (never a second full refund)."""
+    payment = cancel_result(step).get("payment") or {}
+    return payment.get("state") in ("refunded", "voided") or int(payment.get("amount_minor") or 0) <= 0
+
+
+@guard
 def already_released(step: "Step") -> bool:
     """Another workflow already asked for the void of this order's hold: one void per order."""
     if not step.dry_run:

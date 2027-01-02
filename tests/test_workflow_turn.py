@@ -476,3 +476,22 @@ def test_no_charge_read_means_no_explanation(store):
     toolbox_result = __import__("resolvelane.orchestrator.agent", fromlist=["ToolBox"]).ToolBox(
         chat.orchestrator, CUSTOMER, workflow, "turn-x").call(ToolCall("get_charges"))
     assert toolbox_result.event is None
+
+
+def test_a_remedy_of_nothing_answers_409_not_500(store, monkeypatch):
+    """Recheck C: should a rule ever reach a remedy of nothing (here the nothing_to_release guard
+    is switched off), the API answers 409 and applies nothing, over the order picker and in chat."""
+    from resolvelane.orchestrator import rules
+
+    project(store, snapshot("demo-order-2207", stage="cancelled", payment_state="authorized",
+                            items=[{"item_id": "tea", "name": "Tea", "quantity": 1, "unit_price_minor": 0}]))
+    project(store, snapshot("demo-order-2208", stage="placed"))   # two recent orders: the agent asks which
+    monkeypatch.setitem(rules.GUARDS, "nothing_to_release", lambda step: False)
+    api = Api(store, monkeypatch)
+    turn = api("POST", "/api/v1/chat", json={"message": "cancel my order", "reason": "cancellation"})
+    path = f"/api/v1/cases/{turn['case_id']}/workflows/cancellation/1/order"
+    api("POST", path, json={"order_id": "demo-order-2207"}, expect=409)
+    [workflow] = api("GET", f"/api/v1/cases/{turn['case_id']}/workflows")["workflows"]
+    assert workflow["state"] == "identify_order"
+    api("POST", "/api/v1/chat", json={"message": "cancel demo-order-2207", "case_id": turn["case_id"]},
+        expect=409)
