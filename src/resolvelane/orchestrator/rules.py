@@ -115,7 +115,9 @@ def _auto_common(step: "Step", amount_minor: int) -> bool:
         step.orchestrator.cases.lock(order_key(step.workflow.order_id))
     if step.orchestrator.workflows.v1_refunds_for_order(step.workflow.order_id):
         return False  # v1's refund path already covers the order: a person decides (review finding 11)
-    return not step.orchestrator.auto_decision_exists(step.workflow.order_id, exclude=step.workflow.key)
+    # Every remedy on the order counts, automatic or approved, for any reason: a person decides.
+    return not any(remedy["key"] != step.workflow.key
+                   for remedy in step.orchestrator.workflows.remedies_for_order(step.workflow.order_id))
 
 
 # --- guards -----------------------------------------------------------------------------------

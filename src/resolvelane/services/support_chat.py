@@ -54,6 +54,7 @@ from resolvelane.recognition import IssueRecognizer, Recognition
 from resolvelane.refunds import (RefundInvalid, RefundProposal, Refunded, money, new_refund, new_version,
                                  open_refund)
 from resolvelane.reply_agent import AgentDraft, AgentFailed, ReplyAgent, ReplyRequest
+from resolvelane.services import support_desk
 from resolvelane.services.order_lookup import OrderLookupResult, OrderSource, lookup_order
 from resolvelane.services.workflow_turn import TurnPlan, WorkflowDesk, to_review
 
@@ -224,6 +225,10 @@ def _draft(agent: ReplyAgent | None, cases: CaseStore, plan: ReplyPlan, customer
 
 def _apply_refund_proposal(cases: CaseStore, case: Case, order: Order, proposal: RefundProposal) -> str:
     """Record the agent's draft refund and say what happened, for the support agent's notes."""
+    existing = support_desk.workflow_remedy(cases, order.order_id)
+    if existing is not None:
+        metrics.REFUND_EVENTS.labels("draft_dropped", "assistant").inc()
+        return f"The assistant's refund draft was not recorded: the order already has {existing}"
     current = open_refund(case.refunds)
     if current is not None and current.current.author_role == "support_agent":
         metrics.REFUND_EVENTS.labels("draft_dropped", "assistant").inc()

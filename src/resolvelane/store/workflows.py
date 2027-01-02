@@ -117,20 +117,22 @@ class WorkflowStore:
                               "ORDER BY case_id, reason, instance", (order_id,)).fetchall()
         return [WorkflowKey(row["case_id"], row["reason"], row["instance"]) for row in rows]
 
-    def auto_decisions(self, order_id: str) -> list[WorkflowKey]:
-        """Workflows of any case that made a live automatic money decision on the order (P3 moves
-        this to the order ledger and the one_auto_per_order index)."""
-        with self.cases._connection() as db:
-            rows = db.execute("SELECT case_id, reason, instance FROM case_workflows WHERE order_id = %s "
-                              "AND (context ->> 'auto_decision')::boolean", (order_id,)).fetchall()
-        return [WorkflowKey(row["case_id"], row["reason"], row["instance"]) for row in rows]
-
     def v1_refunds_for_order(self, order_id: str) -> int:
         """v1 refunds of the order, in any case, that are proposed or approved."""
         with self.cases._connection() as db:
             row = db.execute("SELECT count(*) AS n FROM refunds WHERE order_id = %s AND status IN ('proposed', 'approved')",
                              (order_id,)).fetchone()
         return row["n"]
+
+    def remedies_for_order(self, order_id: str) -> list[dict]:
+        """Workflow remedies of the order, in any case, that are pending or issued: automatic or
+        approved by a person, for any reason (one compensation per claim, recheck decision 1)."""
+        with self.cases._connection() as db:
+            rows = db.execute(
+                "SELECT case_id, reason, instance, context -> 'remedy' AS remedy FROM case_workflows "
+                "WHERE order_id = %s AND context -> 'remedy' ->> 'state' IN ('effect_pending', 'issued') "
+                "ORDER BY case_id, reason, instance", (order_id,)).fetchall()
+        return [{"key": WorkflowKey(row["case_id"], row["reason"], row["instance"]), **row["remedy"]} for row in rows]
 
     def voids_for_order(self, order_id: str) -> list[WorkflowKey]:
         """Workflows of any case that asked for the void of the order's hold."""

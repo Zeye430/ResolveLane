@@ -24,9 +24,9 @@ MUTATIONS = [
     ("48-hour window", "orchestrator/rules.py",
      "if form is None or order is None or not form.auto_eligible or form.submitted_at > form.eligible_until:",
      "if form is None or order is None:", FAST),
-    ("one automatic decision per order", "orchestrator/rules.py",
-     "    return not step.orchestrator.auto_decision_exists(step.workflow.order_id, exclude=step.workflow.key)",
-     "    return True", FAST),
+    ("every remedy on the order blocks an automatic one", "orchestrator/rules.py",
+     '    return not any(remedy["key"] != step.workflow.key',
+     '    return True or any(remedy["key"] != step.workflow.key', FAST + ["tests/test_one_compensation.py"]),
     ("the order lock for automatic decisions", "orchestrator/rules.py",
      "        step.orchestrator.cases.lock(order_key(step.workflow.order_id))\n"
      "    if step.orchestrator.workflows.v1_refunds_for_order",

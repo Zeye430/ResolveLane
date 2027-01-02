@@ -367,11 +367,6 @@ class Orchestrator:
 
     # --- reads -------------------------------------------------------------------------------------
 
-    def auto_decision_exists(self, order_id: str | None, exclude: WorkflowKey | None = None) -> bool:
-        if order_id is None:
-            return False
-        return any(key != exclude for key in self.workflows.auto_decisions(order_id))
-
     def blockers(self, case_id: str) -> list[str]:
         """Why the case cannot close now: workflows waiting on a command, an effect or an approval."""
         return [f"{workflow.reason}/{workflow.instance}:{workflow.state}"
