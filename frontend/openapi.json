@@ -194,6 +194,33 @@
        }
       ],
       "title": "Order Id"
+     },
+     "reason": {
+      "anyOf": [
+       {
+        "enum": [
+         "where_is_my_order",
+         "late",
+         "never_arrived",
+         "missing_items",
+         "wrong_items",
+         "quality_damage",
+         "cancellation",
+         "order_change",
+         "courier_problem",
+         "allergy_safety",
+         "payment_question",
+         "account",
+         "human_request"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "The contact reason the customer picked, if any; it is used before any classification",
+      "title": "Reason"
      }
     },
     "required": [
@@ -286,6 +313,113 @@
      "section"
     ],
     "title": "CitationView",
+    "type": "object"
+   },
+   "ClaimFormDetails": {
+    "properties": {
+     "category": {
+      "anyOf": [
+       {
+        "enum": [
+         "unsafe",
+         "rude",
+         "unprofessional",
+         "other"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "A courier report's kind; unsafe goes to the safety team",
+      "title": "Category"
+     },
+     "note": {
+      "anyOf": [
+       {
+        "maxLength": 1000,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Note"
+     }
+    },
+    "title": "ClaimFormDetails",
+    "type": "object"
+   },
+   "ClaimFormItem": {
+    "properties": {
+     "item_id": {
+      "maxLength": 64,
+      "minLength": 1,
+      "title": "Item Id",
+      "type": "string"
+     },
+     "quantity": {
+      "maximum": 99.0,
+      "minimum": 1.0,
+      "title": "Quantity",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "item_id",
+     "quantity"
+    ],
+    "title": "ClaimFormItem",
+    "type": "object"
+   },
+   "ClaimFormRequest": {
+    "properties": {
+     "details": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/ClaimFormDetails"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "form_id": {
+      "description": "Chosen by the client; a retried submission with the same ID applies once",
+      "format": "uuid",
+      "title": "Form Id",
+      "type": "string"
+     },
+     "items": {
+      "description": "The items the claim is about; forms about the whole order (late, never arrived, a courier report) have none",
+      "items": {
+       "$ref": "#/components/schemas/ClaimFormItem"
+      },
+      "maxItems": 50,
+      "title": "Items",
+      "type": "array"
+     },
+     "photo_key": {
+      "anyOf": [
+       {
+        "maxLength": 300,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._/-]+$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "The uploaded photo's storage key, for damage claims",
+      "title": "Photo Key"
+     }
+    },
+    "required": [
+     "form_id"
+    ],
+    "title": "ClaimFormRequest",
     "type": "object"
    },
    "CustomerOrderView": {
@@ -1187,6 +1321,32 @@
     "title": "ModelUsageView",
     "type": "object"
    },
+   "OrderChange": {
+    "properties": {
+     "kind": {
+      "enum": [
+       "address",
+       "instructions",
+       "items",
+       "courier_note"
+      ],
+      "title": "Kind",
+      "type": "string"
+     },
+     "value": {
+      "maxLength": 500,
+      "minLength": 1,
+      "title": "Value",
+      "type": "string"
+     }
+    },
+    "required": [
+     "kind",
+     "value"
+    ],
+    "title": "OrderChange",
+    "type": "object"
+   },
    "OrderItemView": {
     "properties": {
      "item_id": {
@@ -1917,6 +2077,21 @@
     "title": "ResolveRequest",
     "type": "object"
    },
+   "SelectOrderRequest": {
+    "properties": {
+     "order_id": {
+      "maxLength": 64,
+      "minLength": 1,
+      "title": "Order Id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "order_id"
+    ],
+    "title": "SelectOrderRequest",
+    "type": "object"
+   },
    "SupportActionResponse": {
     "properties": {
      "case_id": {
@@ -2240,6 +2415,152 @@
     ],
     "title": "ValidationError",
     "type": "object"
+   },
+   "WorkflowActionRequest": {
+    "properties": {
+     "action": {
+      "enum": [
+       "cancel",
+       "confirm_change",
+       "partial_refund",
+       "ask_for_review",
+       "dispute",
+       "account_change",
+       "done"
+      ],
+      "title": "Action",
+      "type": "string"
+     },
+     "action_id": {
+      "description": "Chosen by the client; a retried press with the same ID applies once",
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Action Id",
+      "type": "string"
+     },
+     "amount_minor": {
+      "anyOf": [
+       {
+        "maximum": 100000.0,
+        "minimum": 1.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "For partial_refund: the amount asked for, which a person reviews",
+      "title": "Amount Minor"
+     },
+     "change": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/OrderChange"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "For confirm_change: the change to make"
+     }
+    },
+    "required": [
+     "action",
+     "action_id"
+    ],
+    "title": "WorkflowActionRequest",
+    "type": "object"
+   },
+   "WorkflowListView": {
+    "properties": {
+     "workflows": {
+      "items": {
+       "$ref": "#/components/schemas/WorkflowView"
+      },
+      "title": "Workflows",
+      "type": "array"
+     }
+    },
+    "required": [
+     "workflows"
+    ],
+    "title": "WorkflowListView",
+    "type": "object"
+   },
+   "WorkflowView": {
+    "properties": {
+     "actions": {
+      "description": "The buttons the customer can press in this state",
+      "items": {
+       "type": "string"
+      },
+      "title": "Actions",
+      "type": "array"
+     },
+     "form": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "The form to show the customer, while the workflow waits for it",
+      "title": "Form"
+     },
+     "instance": {
+      "title": "Instance",
+      "type": "integer"
+     },
+     "order_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Order Id"
+     },
+     "reason": {
+      "title": "Reason",
+      "type": "string"
+     },
+     "reply": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "What the assistant says in this state",
+      "title": "Reply"
+     },
+     "state": {
+      "title": "State",
+      "type": "string"
+     },
+     "terminal": {
+      "title": "Terminal",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "reason",
+     "instance",
+     "state",
+     "terminal",
+     "order_id",
+     "form",
+     "actions",
+     "reply"
+    ],
+    "title": "WorkflowView",
+    "type": "object"
    }
   }
  },
@@ -2403,6 +2724,535 @@
      }
     },
     "summary": "Read one of the caller's cases with its conversation",
+    "tags": [
+     "Cases"
+    ]
+   }
+  },
+  "/api/v1/cases/{case_id}/workflows": {
+   "get": {
+    "operationId": "list_workflows_api_v1_cases__case_id__workflows_get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "case_id",
+      "required": true,
+      "schema": {
+       "maxLength": 64,
+       "minLength": 1,
+       "title": "Case Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/WorkflowListView"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unauthorized"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Forbidden"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "The case, workflow or order does not exist, or belongs to another customer"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "The input does not match the records"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     },
+     "503": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Service Unavailable"
+     }
+    },
+    "summary": "The case's reason workflows and what each waits for",
+    "tags": [
+     "Cases"
+    ]
+   }
+  },
+  "/api/v1/cases/{case_id}/workflows/{reason}/{instance}/actions": {
+   "post": {
+    "operationId": "press_workflow_action_api_v1_cases__case_id__workflows__reason___instance__actions_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "case_id",
+      "required": true,
+      "schema": {
+       "maxLength": 64,
+       "minLength": 1,
+       "title": "Case Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "reason",
+      "required": true,
+      "schema": {
+       "enum": [
+        "where_is_my_order",
+        "late",
+        "never_arrived",
+        "missing_items",
+        "wrong_items",
+        "quality_damage",
+        "cancellation",
+        "order_change",
+        "courier_problem",
+        "allergy_safety",
+        "payment_question",
+        "account",
+        "human_request"
+       ],
+       "title": "Reason",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "instance",
+      "required": true,
+      "schema": {
+       "minimum": 1,
+       "title": "Instance",
+       "type": "integer"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/WorkflowActionRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/WorkflowView"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unauthorized"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Forbidden"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "The case, workflow or order does not exist, or belongs to another customer"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "The input does not match the records"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     },
+     "503": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Service Unavailable"
+     }
+    },
+    "summary": "Press one of the workflow's buttons",
+    "tags": [
+     "Cases"
+    ]
+   }
+  },
+  "/api/v1/cases/{case_id}/workflows/{reason}/{instance}/form": {
+   "post": {
+    "operationId": "submit_workflow_form_api_v1_cases__case_id__workflows__reason___instance__form_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "case_id",
+      "required": true,
+      "schema": {
+       "maxLength": 64,
+       "minLength": 1,
+       "title": "Case Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "reason",
+      "required": true,
+      "schema": {
+       "enum": [
+        "where_is_my_order",
+        "late",
+        "never_arrived",
+        "missing_items",
+        "wrong_items",
+        "quality_damage",
+        "cancellation",
+        "order_change",
+        "courier_problem",
+        "allergy_safety",
+        "payment_question",
+        "account",
+        "human_request"
+       ],
+       "title": "Reason",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "instance",
+      "required": true,
+      "schema": {
+       "minimum": 1,
+       "title": "Instance",
+       "type": "integer"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ClaimFormRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/WorkflowView"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unauthorized"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Forbidden"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "The case, workflow or order does not exist, or belongs to another customer"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "The input does not match the records"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     },
+     "503": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Service Unavailable"
+     }
+    },
+    "summary": "Submit the claim form: the items, picked from the order",
+    "tags": [
+     "Cases"
+    ]
+   }
+  },
+  "/api/v1/cases/{case_id}/workflows/{reason}/{instance}/order": {
+   "post": {
+    "operationId": "select_workflow_order_api_v1_cases__case_id__workflows__reason___instance__order_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "case_id",
+      "required": true,
+      "schema": {
+       "maxLength": 64,
+       "minLength": 1,
+       "title": "Case Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "reason",
+      "required": true,
+      "schema": {
+       "enum": [
+        "where_is_my_order",
+        "late",
+        "never_arrived",
+        "missing_items",
+        "wrong_items",
+        "quality_damage",
+        "cancellation",
+        "order_change",
+        "courier_problem",
+        "allergy_safety",
+        "payment_question",
+        "account",
+        "human_request"
+       ],
+       "title": "Reason",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "instance",
+      "required": true,
+      "schema": {
+       "minimum": 1,
+       "title": "Instance",
+       "type": "integer"
+      }
+     },
+     {
+      "description": "A unique value per request, such as a UUID. Retrying with the same key and body returns the original response instead of applying the request again.",
+      "in": "header",
+      "name": "Idempotency-Key",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "maxLength": 128,
+         "minLength": 1,
+         "pattern": "^[\\x21-\\x7e]+$",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "A unique value per request, such as a UUID. Retrying with the same key and body returns the original response instead of applying the request again.",
+       "title": "Idempotency-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SelectOrderRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/WorkflowView"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unauthorized"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Forbidden"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "The case, workflow or order does not exist, or belongs to another customer"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "The input does not match the records"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     },
+     "503": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Service Unavailable"
+     }
+    },
+    "summary": "Say which order the request is about",
     "tags": [
      "Cases"
     ]

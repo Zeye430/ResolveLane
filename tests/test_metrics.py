@@ -192,6 +192,25 @@ def test_review_queue_and_outbox_are_read_from_the_records():
     assert service.store.get(case_id).messages[-1].role is MessageRole.SYSTEM
 
 
+def test_stuck_jobs_are_counted_from_the_records():
+    """Recheck decision 2: a workflow job that keeps failing is visible on the API's /metrics,
+    which Prometheus scrapes (the worker has no metrics endpoint)."""
+    from resolvelane.store.jobs import MAX_ATTEMPTS, JobStore
+
+    service = Service()
+    jobs = JobStore(service.store)
+    jobs.enqueue("workflow_timer", {}, dedup_key="stuck-timer")
+    jobs.enqueue("workflow_timer", {}, dedup_key="fine-timer")
+    for attempt in range(MAX_ATTEMPTS):
+        for job in jobs.claim(service.clock(), limit=10):
+            if job.payload == {} and jobs.jobs("workflow_timer")[0]["job_id"] == job.job_id:
+                jobs.fail(job, "boom", service.clock(), give_up=False)
+            else:
+                jobs.finish(job)
+        service.clock.now += timedelta(hours=2)
+    assert gauge(service.scrape(), "resolvelane_jobs_stuck", kind="workflow_timer") == 1
+
+
 def test_open_circuit_breaker_is_exported():
     breaker = CircuitBreaker("demo-provider", failure_threshold=1, cooldown_s=30)
     service = Service()
@@ -219,3 +238,31 @@ def test_state_metric_names_match_the_exposition():
     exported = set(re.findall(r"^# TYPE (resolvelane_[a-z_]+)", service.scrape(), re.MULTILINE))
     state = {name for name in metrics.metric_names() if not name.endswith(("_total", "_bucket", "_count", "_sum"))}
     assert state <= exported
+
+
+def test_stuck_jobs_alert_and_dashboard_panel():
+    import json
+
+    yaml = pytest.importorskip("yaml")
+    rules = {rule["alert"]: rule for group in yaml.safe_load(ALERTS.read_text())["groups"] for rule in group["rules"]}
+    assert "resolvelane_jobs_stuck" in rules["WorkflowJobsStuck"]["expr"]
+    dashboard = json.loads((ALERTS.parent.parent / "grafana" / "dashboards" / "resolvelane.json").read_text())
+    exprs = [target["expr"] for panel in dashboard["panels"] for target in panel.get("targets", [])]
+    assert any("resolvelane_jobs_stuck" in expr for expr in exprs)
+
+
+def test_dashboard_panels_do_not_double_over_replicas_and_name_their_series():
+    """Recheck 2, F3: every API replica reads the same records, so a state gauge is taken with
+    max, not summed; a panel grouped by a label names its series by that label."""
+    import json
+
+    dashboard = json.loads((ALERTS.parent.parent / "grafana" / "dashboards" / "resolvelane.json").read_text())
+    state = {name for name in metrics.metric_names() if not name.endswith(("_total", "_bucket", "_count", "_sum"))}
+    for panel in dashboard["panels"]:
+        for target in panel.get("targets", []):
+            expr = target["expr"]
+            for name in set(re.findall(r"\bresolvelane_[a-z_]+", expr)) & state:
+                assert re.search(rf"\bmax( by \([a-z_]+\))? ?\({name}\b", expr), (panel["title"], expr)
+            grouped = re.search(r"\bby \(([a-z_]+)\)", expr)
+            if grouped:
+                assert target.get("legendFormat") == "{{" + grouped.group(1) + "}}", panel["title"]

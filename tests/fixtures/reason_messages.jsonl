@@ -1,0 +1,68 @@
+{"text": "Where is my order? It's been ages.", "reasons": ["where_is_my_order"]}
+{"text": "When will my food arrive?", "reasons": ["where_is_my_order"]}
+{"text": "Can you check my order status please", "reasons": ["where_is_my_order"]}
+{"text": "Is my order on its way?", "reasons": ["where_is_my_order"]}
+{"text": "The food is still not here", "reasons": ["where_is_my_order"]}
+{"text": "My order was really late", "reasons": ["late"]}
+{"text": "It took too long, nearly an hour and a half", "reasons": ["late"]}
+{"text": "The delivery was delayed by 40 minutes", "reasons": ["late"]}
+{"text": "It arrived 35 minutes after the time the app showed, it was late", "reasons": ["late"]}
+{"text": "Why is my order so late?", "reasons": ["late"]}
+{"text": "My order never arrived", "reasons": ["never_arrived"]}
+{"text": "The app says delivered but I didn't get my order", "reasons": ["never_arrived"]}
+{"text": "It was marked as delivered but nothing is at my door", "reasons": ["never_arrived"]}
+{"text": "I did not receive my food at all", "reasons": ["never_arrived"]}
+{"text": "Order says delivered but nobody came, not delivered", "reasons": ["never_arrived"]}
+{"text": "my burger wasn't in the bag", "reasons": ["missing_items"]}
+{"text": "The fries are missing", "reasons": ["missing_items"]}
+{"text": "They forgot my drink", "reasons": ["missing_items"]}
+{"text": "I only got one of the two wraps I ordered", "reasons": ["missing_items"]}
+{"text": "Half the order was left out", "reasons": ["missing_items"]}
+{"text": "I got the wrong order", "reasons": ["wrong_items"]}
+{"text": "This is not what I ordered", "reasons": ["wrong_items"]}
+{"text": "I got a cheeseburger instead of the veggie one", "reasons": ["wrong_items"]}
+{"text": "This looks like someone else's order", "reasons": ["wrong_items"]}
+{"text": "The drink is the wrong drink", "reasons": ["wrong_items"]}
+{"text": "The soup spilled everywhere", "reasons": ["quality_damage"]}
+{"text": "My pizza arrived cold", "reasons": ["quality_damage"]}
+{"text": "The box was crushed and the cake is damaged", "reasons": ["quality_damage"]}
+{"text": "The chicken is undercooked", "reasons": ["quality_damage"]}
+{"text": "Everything was soggy and inedible", "reasons": ["quality_damage"]}
+{"text": "I want to cancel my order", "reasons": ["cancellation"]}
+{"text": "Please cancel it, I don't want it anymore", "reasons": ["cancellation"]}
+{"text": "Can I cancel?", "reasons": ["cancellation"]}
+{"text": "Why was my order cancelled?", "reasons": ["cancellation"]}
+{"text": "Stop my order please", "reasons": ["cancellation"]}
+{"text": "I need to change my address", "reasons": ["order_change"]}
+{"text": "I put the wrong address on the order", "reasons": ["order_change"]}
+{"text": "Can you update my delivery instructions", "reasons": ["order_change"]}
+{"text": "Please leave it at the back door", "reasons": ["order_change"]}
+{"text": "Can I add a drink to my order", "reasons": ["order_change"]}
+{"text": "The driver was really rude to me", "reasons": ["courier_problem"]}
+{"text": "Rude courier, shouted at me", "reasons": ["courier_problem"]}
+{"text": "The rider was aggressive at the door", "reasons": ["courier_problem"]}
+{"text": "The delivery driver was unprofessional", "reasons": ["courier_problem"]}
+{"text": "The courier seemed drunk and drove off dangerously", "reasons": ["courier_problem", "allergy_safety"]}
+{"text": "I'm having an allergic reaction to the food", "reasons": ["allergy_safety"]}
+{"text": "There were peanuts in it and I'm allergic", "reasons": ["allergy_safety"]}
+{"text": "I think I got food poisoning", "reasons": ["allergy_safety"]}
+{"text": "My kid has hives after eating this", "reasons": ["allergy_safety"]}
+{"text": "I have trouble breathing after eating the curry", "reasons": ["allergy_safety"]}
+{"text": "I was charged twice for one order", "reasons": ["payment_question"]}
+{"text": "My promo code didn't work", "reasons": ["payment_question"]}
+{"text": "What is this charge on my card?", "reasons": ["payment_question"]}
+{"text": "How long does the refund timing usually take, refund status?", "reasons": ["payment_question"]}
+{"text": "The coupon was not applied to my bill", "reasons": ["payment_question"]}
+{"text": "I can't log in", "reasons": ["account"]}
+{"text": "How do I reset my password", "reasons": ["account"]}
+{"text": "I want to change the email address on my account", "reasons": ["account"]}
+{"text": "I'm not getting the verification code", "reasons": ["account"]}
+{"text": "How do I update the phone number on my account", "reasons": ["account"]}
+{"text": "I want to talk to a human", "reasons": ["human_request"]}
+{"text": "Let me speak with a real person", "reasons": ["human_request"]}
+{"text": "Can I chat with an agent please", "reasons": ["human_request"]}
+{"text": "Get me a representative", "reasons": ["human_request"]}
+{"text": "I want to talk to a manager", "reasons": ["human_request"]}
+{"text": "Hello", "reasons": []}
+{"text": "Thanks, that's all", "reasons": []}
+{"text": "My order was late and the fries were missing", "reasons": ["late", "missing_items"]}

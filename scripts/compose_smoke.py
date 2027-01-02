@@ -25,7 +25,7 @@ CUSTOMER_TOKEN = os.environ.get("SMOKE_CUSTOMER_TOKEN", "local-dev-token-custome
 LANGFUSE_KEYS = (os.environ.get("LANGFUSE_PUBLIC_KEY", "pk-lf-resolvelane-local"),
                  os.environ.get("LANGFUSE_SECRET_KEY", "sk-lf-resolvelane-local"))
 GRAFANA_LOGIN = ("admin", os.environ.get("RESOLVELANE_GRAFANA_PASSWORD", "resolvelane-local"))
-LONG_RUNNING = ("postgres", "redis", "kafka", "order-sim", "payment-sim", "llm-sim", "api", "worker", "web",
+LONG_RUNNING = ("postgres", "redis", "kafka", "order-sim", "payment-sim", "llm-sim", "api", "worker", "consumer", "web",
                 "prometheus", "grafana", "clickhouse", "minio", "langfuse-worker", "langfuse-web")
 ONE_SHOT = ("migrate", "minio-init")
 NO_HEALTHCHECK = ("minio",)
@@ -67,7 +67,7 @@ def services(expect_api):
     problems = []
     for name in LONG_RUNNING:
         containers = by_service.get(name, [])
-        expected = expect_api if name in ("api", "worker") else 1
+        expected = expect_api if name in ("api", "worker", "consumer") else 1
         ok = [c for c in containers if c["State"] == "running"
               and (name in NO_HEALTHCHECK or c.get("Health") == "healthy")]
         if len(ok) != expected:
@@ -78,13 +78,13 @@ def services(expect_api):
             problems.append(f"{name}: did not exit 0")
     if problems:
         raise SystemExit("FAIL services: " + "; ".join(problems))
-    print(f"ok   services: {len(LONG_RUNNING)} up and healthy ({expect_api} api, {expect_api} worker), "
+    print(f"ok   services: {len(LONG_RUNNING)} up and healthy ({expect_api} api, {expect_api} worker, {expect_api} consumer), "
           f"{len(ONE_SHOT)} one-shot exited 0")
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--expect-api", type=int, default=1, help="API and worker containers expected")
+    parser.add_argument("--expect-api", type=int, default=1, help="API, worker and consumer containers expected")
     args = parser.parse_args()
     services(args.expect_api)
 

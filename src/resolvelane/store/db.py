@@ -45,6 +45,14 @@ class StoreBusy(Exception):
     retry_after_s = 1
 
 
+# Faults of the database or the connection to it, not of the data: a caller should pause and retry
+# (the consumer pauses its partition), never treat the input as bad.
+TRANSIENT_ERRORS: tuple[type[BaseException], ...] = (StoreBusy, psycopg.OperationalError, psycopg.InterfaceError,
+                                                     PoolTimeout)
+# A value the columns cannot hold (U+0000 in text, a number out of range): retrying cannot help.
+DATA_ERRORS: tuple[type[BaseException], ...] = (psycopg.DataError,)
+
+
 def _options(schema: str | None, idle_in_transaction_timeout_s: float | None = None) -> str:
     options = "-c TimeZone=UTC"
     if schema is not None:

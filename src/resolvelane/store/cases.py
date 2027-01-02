@@ -181,6 +181,13 @@ class CaseStore:
         """True while this thread has a transaction of this store open."""
         return self._unit.get() is not None
 
+    def require_case_lock(self, case_id: str) -> None:
+        """Refuse to go on unless this thread's open write() unit holds the case's lock: every write to
+        a case's rows, in any store module, happens inside write(case_key(case_id))."""
+        unit = self._unit.get()
+        if unit is None or not unit.writes or case_key(case_id) not in unit.locked:
+            raise RuntimeError(f"writing case {case_id} needs write(case_key({case_id!r})) open in this thread")
+
     def lock(self, *keys: LockKey) -> None:
         """Take more locks in the open write unit of work (later in the lock order only)."""
         unit = self._unit.get()
@@ -387,7 +394,8 @@ class CaseStore:
 
     def operational_state(self, now: datetime) -> dict:
         """Counts and ages for monitoring: cases by status, the longest wait for a support agent,
-        payments by status and the oldest payment not yet settled."""
+        payments by status, the oldest payment not yet settled, and stuck jobs by kind."""
+        from resolvelane.store.jobs import MAX_ATTEMPTS   # jobs.py builds on this module
         with self.read(), self._connection() as db:
             cases = {row["status"]: row["n"] for row in db.execute(
                 "SELECT status, count(*) AS n FROM cases GROUP BY status").fetchall()}
@@ -397,13 +405,17 @@ class CaseStore:
                 "SELECT status, count(*) AS n FROM payments GROUP BY status").fetchall()}
             oldest_payment = db.execute(
                 "SELECT min(created_at) AS at FROM payments WHERE status IN ('pending', 'unconfirmed')").fetchone()["at"]
+            # Jobs past their attempts that are still retried (see store/jobs.py: ``stuck``).
+            stuck = {row["kind"]: row["n"] for row in db.execute(
+                "SELECT kind, count(*) AS n FROM jobs WHERE state IN ('ready', 'running') AND attempts >= %s "
+                "GROUP BY kind", (MAX_ATTEMPTS,)).fetchall()}
 
         def age(value: datetime | None) -> float:
             return max(0.0, (now - value).total_seconds()) if value else 0.0
         return {"cases": {status.value: cases.get(status.value, 0) for status in CaseStatus},
                 "oldest_review_seconds": age(oldest_review),
                 "payments": {status.value: payments.get(status.value, 0) for status in PaymentStatus},
-                "oldest_pending_payment_seconds": age(oldest_payment)}
+                "oldest_pending_payment_seconds": age(oldest_payment), "stuck_jobs": stuck}
 
     def due_payments(self, now: datetime, limit: int) -> list[tuple[str, str]]:
         """(case ID, payment ID) of payments to attempt or check now, the longest due first."""

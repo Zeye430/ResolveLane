@@ -137,7 +137,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(resolvelane_cases{status=\"needs_review\"}) or vector(0)",
+          "expr": "max(resolvelane_cases{status=\"needs_review\"}) or vector(0)",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
@@ -332,8 +332,46 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (status) (resolvelane_payments)",
+          "expr": "max by (status) (resolvelane_payments)",
           "legendFormat": "{{status}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Stuck workflow jobs by kind",
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (kind) (resolvelane_jobs_stuck)",
+          "legendFormat": "{{kind}}",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"

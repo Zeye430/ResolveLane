@@ -3,8 +3,9 @@
     uvicorn --factory resolvelane.simulator.llm_sim:serve --port 8000
     ANTHROPIC_BASE_URL=http://llm-sim:8000 ANTHROPIC_API_KEY=llm-sim ANTHROPIC_MODEL=llm-sim-1
 
-It recognizes the application's three kinds of request by their system prompt:
+It recognizes the application's kinds of request by their system prompt:
 
+- reason classification: the contact reasons the keyword rules find, in the classifier's JSON;
 - issue recognition: the issues the keyword rules find in the latest message, confidence 0.9;
 - a reply: the reference reply the rules wrote, as the JSON answer the reply agent expects;
 - a summary: a fixed sentence.
@@ -36,6 +37,11 @@ def _text(content) -> str:
 
 
 def answer(system: str, prompt: str) -> str:
+    if system.startswith("You sort customer messages"):
+        from resolvelane.orchestrator.classifier import keyword_answer
+
+        match = _MESSAGE.search(prompt)
+        return json.dumps(keyword_answer(match.group(1) if match else prompt))
     if system.startswith("You classify customer messages"):
         match = _MESSAGE.search(prompt)
         issues = [issue.value for issue in detect_issues(match.group(1) if match else prompt)

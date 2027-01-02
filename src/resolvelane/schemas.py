@@ -4,14 +4,20 @@ Responses use dedicated view models instead of domain objects, so fields added t
 domain later are not exposed unless they are added here deliberately.
 """
 
+import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from resolvelane.domain.case import CaseStatus, Issue, MessageRole
 from resolvelane.domain.delivery import DeliveryEventType, OrderStatus
 from resolvelane.domain.refund import PaymentStatus, RefundStatus
+from resolvelane.orchestrator.classifier import REASONS
+from resolvelane.orchestrator.inputs import ACTIONS
+
+ReasonName = Literal[REASONS]
+ActionName = Literal[tuple(ACTIONS)]
 
 
 class _View(BaseModel):
@@ -22,7 +28,7 @@ class _Request(BaseModel):
     """A request body. Postgres text cannot hold U+0000, so text carrying it is refused here, before
     any work is done (a model call, a lock), rather than failing at the commit."""
 
-    @field_validator("*")
+    @field_validator("*", mode="before")      # before a field's own pattern, so NUL is named as such
     @classmethod
     def _no_nul(cls, value):
         if isinstance(value, str) and "\x00" in value:
@@ -81,6 +87,8 @@ class ChatRequest(_Request):
     order_id: str | None = Field(default=None, min_length=1, max_length=64)
     case_id: str | None = Field(default=None, min_length=1, max_length=64,
                                 description="Continue an existing case; omit to start a new one")
+    reason: ReasonName | None = Field(default=None, description="The contact reason the customer picked, if any; "
+                                                                 "it is used before any classification")
 
 
 class ChatResponse(BaseModel):
@@ -436,3 +444,74 @@ class EvalScenarioView(_View):
 class EvalReportView(EvalRunView):
     scenarios: list[EvalScenarioView] = Field(default=[], description="The scenarios' descriptions, when recorded")
     turns: list[EvalTurnView]
+
+
+# --- reason workflows ------------------------------------------------------------------------
+
+class WorkflowView(_View):
+    reason: str
+    instance: int
+    state: str
+    terminal: bool
+    order_id: str | None
+    form: str | None = Field(description="The form to show the customer, while the workflow waits for it")
+    actions: list[str] = Field(description="The buttons the customer can press in this state")
+    reply: str | None = Field(description="What the assistant says in this state")
+
+
+class WorkflowListView(BaseModel):
+    workflows: list[WorkflowView]
+
+
+class SelectOrderRequest(_Request):
+    order_id: str = Field(min_length=1, max_length=64)
+
+
+class ClaimFormItem(_Request):
+    item_id: str = Field(min_length=1, max_length=64)
+    quantity: int = Field(ge=1, le=99)
+
+
+class ClaimFormDetails(_Request):
+    category: Literal["unsafe", "rude", "unprofessional", "other"] | None = Field(
+        default=None, description="A courier report's kind; unsafe goes to the safety team")
+    note: str | None = Field(default=None, max_length=1000)
+
+
+class ClaimFormRequest(_Request):
+    form_id: uuid.UUID = Field(description="Chosen by the client; a retried submission with the same ID applies once")
+    items: list[ClaimFormItem] = Field(default_factory=list, max_length=50,
+                                       description="The items the claim is about; forms about the whole order "
+                                                   "(late, never arrived, a courier report) have none")
+    details: ClaimFormDetails | None = None
+    photo_key: str | None = Field(default=None, min_length=1, max_length=300, pattern=r"^[A-Za-z0-9._/-]+$",
+                                  description="The uploaded photo's storage key, for damage claims")
+
+
+class OrderChange(_Request):
+    kind: Literal["address", "instructions", "items", "courier_note"]
+    value: str = Field(min_length=1, max_length=500)
+
+
+class WorkflowActionRequest(_Request):
+    action: ActionName
+    action_id: str = Field(min_length=1, max_length=128, description="Chosen by the client; a retried press "
+                                                                     "with the same ID applies once")
+    change: OrderChange | None = Field(default=None, description="For confirm_change: the change to make")
+    amount_minor: int | None = Field(default=None, ge=1, le=100_000,
+                                     description="For partial_refund: the amount asked for, which a person reviews")
+
+    @model_validator(mode="after")
+    def _payload_fits_the_action(self):
+        if (self.action == "confirm_change") != (self.change is not None):
+            raise ValueError("a change goes with confirm_change, and only with it")
+        if (self.action == "partial_refund") != (self.amount_minor is not None):
+            raise ValueError("an amount goes with partial_refund, and only with it")
+        return self
+
+    def payload(self) -> dict:
+        if self.change is not None:
+            return {"change": self.change.model_dump()}
+        if self.amount_minor is not None:
+            return {"amount_minor": self.amount_minor}
+        return {}

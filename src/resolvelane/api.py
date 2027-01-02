@@ -30,8 +30,15 @@ from resolvelane.refunds import RefundInvalid, RefundProposal, payment_state
 from resolvelane.settings import Settings
 from resolvelane.store import CaseStore, StoreBusy, load_case_store
 from resolvelane.tracing import TraceMiddleware, configure_tracing
-from resolvelane.schemas import (CaseListView, CaseView, ChatRequest, ChatResponse, CitationView, CustomerOrderView,
-                                 CustomerRefundView, ErrorResponse, EvalReportListView,
+from resolvelane.domain.workflow import Workflow, WorkflowKey
+from resolvelane.orchestrator import inputs as workflow_inputs
+from resolvelane.orchestrator.agent import load_workflow_agent
+from resolvelane.orchestrator.rules import RemedyInvalid
+from resolvelane.services.workflow_turn import WorkflowDesk, workflow_orchestrator
+from resolvelane.schemas import (CaseListView, CaseView, ChatRequest, ChatResponse, CitationView, ClaimFormRequest,
+                                 CustomerOrderView, CustomerRefundView, ErrorResponse, EvalReportListView,
+                                 ReasonName, SelectOrderRequest, WorkflowActionRequest, WorkflowListView,
+                                 WorkflowView,
                                  EvalReportView, OrderListView, PrincipalView, QueuePageView, RefundActionResponse,
                                  RefundDecisionRequest, RefundProposalRequest, RefundRejectionRequest,
                                  RefundRevisionRequest, ResolveRequest, SupportActionResponse, SupportCaseView,
@@ -111,6 +118,12 @@ def _proposal(body: RefundProposalRequest) -> RefundProposal:
                           body.reason)
 
 
+def _workflows(request: Request) -> WorkflowDesk:
+    """The reason workflows on the application's store. Remedies go to the job queue, and the
+    worker runs them (P2: the money path)."""
+    return WorkflowDesk(workflow_orchestrator(request.app.state.case_store), agent=request.app.state.workflow_agent)
+
+
 def create_app(token_registry: TokenRegistry | None = None, order_source: OrderSource | None = None,
                case_store: CaseStore | None = None, recognizer: IssueRecognizer | None = None,
                reply_agent: ReplyAgent | None = None, payment_provider: PaymentProvider | None = None,
@@ -154,6 +167,9 @@ def create_app(token_registry: TokenRegistry | None = None, order_source: OrderS
     app.state.payments = (load_payment_dispatcher(app.state.case_store, app.state.payment_provider)
                           if settings.api_dispatches_payments else None)
     app.state.evaluation_reports = evaluation_reports if evaluation_reports is not None else load_report_store()
+    # The reason workflows (P1): the desk is built per request on app.state.case_store (see
+    # _workflows), so it always writes in the same unit of work as the chat turn.
+    app.state.workflow_agent = load_workflow_agent(settings.workflow_agent)
 
     @app.exception_handler(StoreBusy)
     async def store_busy(request: Request, error: StoreBusy) -> JSONResponse:
@@ -259,10 +275,10 @@ def create_app(token_registry: TokenRegistry | None = None, order_source: OrderS
             turn = handle_message(request.app.state.case_store, request.app.state.order_source,
                                   request.app.state.recognizer, principal.subject_id, body.message,
                                   body.case_id, body.order_id, request.app.state.reply_agent, idempotency_key,
-                                  request.app.state.summaries)
+                                  request.app.state.summaries, _workflows(request), body.reason)
         except CaseNotFound:
             raise HTTPException(404, "Case not found") from None
-        except OrderMismatch as error:
+        except (OrderMismatch, RemedyInvalid) as error:
             raise HTTPException(409, str(error)) from None
         except IdempotencyKeyReused:
             raise HTTPException(422, "This Idempotency-Key was already used for a different request") from None
@@ -302,6 +318,74 @@ def create_app(token_registry: TokenRegistry | None = None, order_source: OrderS
         except CaseNotFound:
             raise HTTPException(404, "Case not found") from None
         return CaseView.model_validate({**vars(case), "refunds": _customer_refunds(case)})
+
+    # --- reason workflows (customer) -------------------------------------------------------
+
+    def _workflow_view(desk: WorkflowDesk, workflow: Workflow) -> WorkflowView:
+        machine = desk.orchestrator.machine(workflow.reason)
+        accepts = {t.event for t in machine.transitions if t.source == workflow.state}
+        return WorkflowView(reason=workflow.reason, instance=workflow.instance, state=workflow.state,
+                            terminal=workflow.terminal, order_id=workflow.order_id,
+                            form=machine.form_kind if "form_submitted" in accepts else None,
+                            actions=[action for action, event in workflow_inputs.ACTIONS.items() if event in accepts],
+                            reply=machine.replies.get(workflow.state))
+
+    def _workflow_input(request: Request, case_id: str, reason: str, instance: int, apply) -> WorkflowView:
+        desk = _workflows(request)
+        key = WorkflowKey(case_id, reason, instance)
+        try:
+            apply(desk.orchestrator, key)
+        except workflow_inputs.NotFound:
+            raise HTTPException(404, "Not found") from None
+        except (workflow_inputs.InputRefused, RemedyInvalid) as error:
+            raise HTTPException(409, str(error)) from None
+        return _workflow_view(desk, desk.orchestrator.workflows.workflow(key))
+
+    workflow_errors = {401: {"model": ErrorResponse}, 403: {"model": ErrorResponse},
+                       404: {"model": ErrorResponse, "description": "The case, workflow or order does not exist, "
+                                                                    "or belongs to another customer"},
+                       409: {"model": ErrorResponse, "description": "The input does not match the records"},
+                       503: {"model": ErrorResponse}}
+    CaseId = Annotated[str, Path(min_length=1, max_length=64)]
+    Instance = Annotated[int, Path(ge=1)]
+
+    @app.get("/api/v1/cases/{case_id}/workflows", response_model=WorkflowListView, tags=["Cases"],
+             summary="The case's reason workflows and what each waits for", responses=workflow_errors)
+    def list_workflows(case_id: CaseId, principal: Annotated[Principal, Depends(require_customer)],
+                       request: Request) -> WorkflowListView:
+        desk = _workflows(request)
+        if desk.orchestrator.workflows.case_customer(case_id) != principal.subject_id:
+            raise HTTPException(404, "Case not found")
+        return WorkflowListView(workflows=[_workflow_view(desk, workflow)
+                                           for workflow in desk.orchestrator.workflows.workflows(case_id)])
+
+    @app.post("/api/v1/cases/{case_id}/workflows/{reason}/{instance}/order", response_model=WorkflowView,
+              tags=["Cases"], summary="Say which order the request is about", responses=workflow_errors)
+    def select_workflow_order(case_id: CaseId, reason: ReasonName, instance: Instance, body: SelectOrderRequest,
+                              principal: Annotated[Principal, Depends(require_customer)], request: Request,
+                              idempotency_key: IdempotencyKey = None) -> WorkflowView:
+        action_id = idempotency_key or f"select:{body.order_id}"
+        return _workflow_input(request, case_id, reason, instance, lambda orch, key: workflow_inputs.select_order(
+            orch, principal.subject_id, key, body.order_id, action_id))
+
+    @app.post("/api/v1/cases/{case_id}/workflows/{reason}/{instance}/form", response_model=WorkflowView,
+              tags=["Cases"], summary="Submit the claim form: the items, picked from the order",
+              responses=workflow_errors)
+    def submit_workflow_form(case_id: CaseId, reason: ReasonName, instance: Instance, body: ClaimFormRequest,
+                             principal: Annotated[Principal, Depends(require_customer)],
+                             request: Request) -> WorkflowView:
+        items = [(item.item_id, item.quantity) for item in body.items]
+        details = body.details.model_dump(exclude_none=True) if body.details else {}
+        return _workflow_input(request, case_id, reason, instance, lambda orch, key: workflow_inputs.submit_form(
+            orch, principal.subject_id, key, body.form_id, items, details=details, photo_key=body.photo_key))
+
+    @app.post("/api/v1/cases/{case_id}/workflows/{reason}/{instance}/actions", response_model=WorkflowView,
+              tags=["Cases"], summary="Press one of the workflow's buttons", responses=workflow_errors)
+    def press_workflow_action(case_id: CaseId, reason: ReasonName, instance: Instance, body: WorkflowActionRequest,
+                              principal: Annotated[Principal, Depends(require_customer)],
+                              request: Request) -> WorkflowView:
+        return _workflow_input(request, case_id, reason, instance, lambda orch, key: workflow_inputs.press(
+            orch, principal.subject_id, key, body.action, body.action_id, body.payload()))
 
     # --- support desk ------------------------------------------------------------------
 
@@ -405,7 +489,7 @@ def create_app(token_registry: TokenRegistry | None = None, order_source: OrderS
         idempotency_key: IdempotencyKey = None,
     ) -> SupportActionResponse:
         return _desk_action(support_desk.resolve, request, response, principal.subject_id, case_id, body.note,
-                            idempotency_key)
+                            idempotency_key, _workflows(request).orchestrator.close_case)
 
     @app.post("/api/v1/support/cases/{case_id}/refunds", response_model=RefundActionResponse,
               tags=["Support desk"], summary="Propose a refund, priced from the order record",

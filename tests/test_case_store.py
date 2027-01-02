@@ -10,7 +10,7 @@ from resolvelane.access import TokenRegistry
 from resolvelane.api import create_app
 from resolvelane.settings import Settings
 from resolvelane.store import CaseStore, Database, Receipt, SchemaMismatch, load_case_store
-from resolvelane.store.migrate import migrate, supported_version
+from resolvelane.store.migrate import MIGRATIONS_DIR, migrate, supported_version
 from resolvelane.domain.case import CaseMessage, CaseStatus, Issue, MessageRole
 from resolvelane.domain.knowledge import Citation
 from resolvelane.recognition import KeywordRecognizer, Recognition
@@ -86,7 +86,7 @@ def test_failed_commit_stores_neither_the_case_nor_the_receipt():
 
 def test_migrating_again_applies_nothing(scratch_database):
     assert migrate(scratch_database) == []
-    assert CaseStore(scratch_database).schema_version == supported_version() == 1
+    assert CaseStore(scratch_database).schema_version == supported_version() == max(int(path.name[:4]) for path in MIGRATIONS_DIR.glob("*.sql"))
 
 
 def test_database_from_a_newer_version_is_refused(scratch_database):

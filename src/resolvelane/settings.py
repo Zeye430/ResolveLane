@@ -51,6 +51,16 @@ class Settings(BaseModel):
     redis_url: str = "redis://localhost:6379/0"
     kafka_bootstrap_servers: str = "localhost:9092"
     payment_sim_url: str = ""  # empty: the worker uses the in-process simulated provider
+    # order-sim: the gap fetch and order commands (cancel, change). Empty: no gap fetch, and order
+    # commands wait in the jobs queue.
+    order_sim_url: str = ""
+    order_sim_publishes: bool = False  # order-sim publishes snapshots to Kafka (compose sets it)
+    # The Kafka consumer of order events (DESIGN §3.7). A rebuild runs a second group with
+    # projection_version + 1 (Appendix A10.1).
+    order_events_group: str = "resolvelane-support"
+    projection_version: int = Field(default=1, ge=1)
+    # The chat turn's workflow agent: "scripted" (the deterministic scripted model of P1) or "off".
+    workflow_agent: Literal["off", "scripted"] = "off"
 
     # The API process sends approved refunds itself (v1) unless a separate worker does.
     api_dispatches_payments: bool = True
@@ -98,6 +108,10 @@ class Settings(BaseModel):
             "redis_url": "RESOLVELANE_REDIS_URL",
             "kafka_bootstrap_servers": "RESOLVELANE_KAFKA_BOOTSTRAP_SERVERS",
             "payment_sim_url": "RESOLVELANE_PAYMENT_SIM_URL",
+            "order_sim_url": "RESOLVELANE_ORDER_SIM_URL",
+            "order_events_group": "RESOLVELANE_ORDER_EVENTS_GROUP",
+            "projection_version": "RESOLVELANE_PROJECTION_VERSION",
+            "workflow_agent": "RESOLVELANE_WORKFLOW_AGENT",
             "log_level": "RESOLVELANE_LOG_LEVEL",
             "log_format": "RESOLVELANE_LOG_FORMAT",
             "langfuse_host": "LANGFUSE_HOST",
@@ -108,7 +122,8 @@ class Settings(BaseModel):
             if (value := text(name)) is not None:
                 values[field] = value.upper() if field == "log_level" else value
         for field, name in (("database_scratch", "RESOLVELANE_DATABASE_SCRATCH"),
-                            ("api_dispatches_payments", "RESOLVELANE_API_DISPATCHES_PAYMENTS")):
+                            ("api_dispatches_payments", "RESOLVELANE_API_DISPATCHES_PAYMENTS"),
+                            ("order_sim_publishes", "RESOLVELANE_ORDER_SIM_PUBLISHES")):
             if (value := text(name)) is not None:
                 values[field] = _flag(value)
         if (value := text("RESOLVELANE_PAYMENTS")) is not None:

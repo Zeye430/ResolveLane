@@ -113,13 +113,45 @@ services:
   order-sim:
     <<: *app
     command: ["uvicorn", "--factory", "resolvelane.simulator.order_service:serve", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      <<: *app-env
+      RESOLVELANE_SERVICE: order-sim
+      RESOLVELANE_ORDER_SIM_PUBLISHES: "true"   # every snapshot change goes to order-events (P1)
+    ports:
+      - "127.0.0.1:${RESOLVELANE_ORDER_SIM_PORT:-8001}:8000"   # the simulator's controls, for demos and tests
     healthcheck: *http-health
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  consumer:
+    <<: *app
+    command: ["python", "-m", "resolvelane.events.consumer"]
+    environment:
+      <<: *app-env
+      RESOLVELANE_SERVICE: consumer
+      RESOLVELANE_ORDER_SIM_URL: http://order-sim:8000   # gap fetches
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(time.time() - os.path.getmtime('/tmp/resolvelane-consumer.heartbeat') > 30)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      kafka:
+        condition: service_healthy
+      order-sim:
+        condition: service_healthy
 
   payment-sim:
     <<: *app
     command: ["uvicorn", "--factory", "resolvelane.simulator.payment_service:serve", "--host", "0.0.0.0", "--port", "8000"]
     environment:
       RESOLVELANE_PAYMENT_FAULTS: ${RESOLVELANE_PAYMENT_FAULTS:-}
+    ports:
+      - "127.0.0.1:${RESOLVELANE_PAYMENT_SIM_PORT:-8002}:8000"  # the P1 wallet and effect stubs, for tests
     healthcheck: *http-health
 
   llm-sim:
@@ -136,6 +168,7 @@ services:
       RESOLVELANE_API_TOKENS: ${RESOLVELANE_API_TOKENS:?copy .env.example to .env for the demo accounts}
       # The workers send approved refunds; the API only writes them to the outbox.
       RESOLVELANE_API_DISPATCHES_PAYMENTS: "false"
+      RESOLVELANE_WORKFLOW_AGENT: ${RESOLVELANE_WORKFLOW_AGENT:-scripted}
       ANTHROPIC_API_KEY: llm-sim
       ANTHROPIC_BASE_URL: http://llm-sim:8000
       ANTHROPIC_MODEL: llm-sim-1
@@ -164,6 +197,11 @@ services:
       <<: *app-env
       RESOLVELANE_SERVICE: worker
       RESOLVELANE_PAYMENT_SIM_URL: http://payment-sim:8000
+      RESOLVELANE_ORDER_SIM_URL: http://order-sim:8000
+      ANTHROPIC_API_KEY: llm-sim           # the screening job's classifier route (free, deterministic)
+      ANTHROPIC_BASE_URL: http://llm-sim:8000
+      ANTHROPIC_MODEL: llm-sim-1
+      RESOLVELANE_MODEL_PRICES: '{"llm-sim-1": {"input": 0.0, "output": 0.0}}'
     healthcheck:
       test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(time.time() - os.path.getmtime('/tmp/resolvelane-worker.heartbeat') > 30)"]
       interval: 10s
@@ -174,6 +212,10 @@ services:
       migrate:
         condition: service_completed_successfully
       payment-sim:
+        condition: service_healthy
+      order-sim:
+        condition: service_healthy
+      llm-sim:
         condition: service_healthy
 
   web:

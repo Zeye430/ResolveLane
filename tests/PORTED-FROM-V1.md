@@ -42,6 +42,7 @@ Check this list against the collected test IDs:
 | `test_reply_agent.py::test_agent_call_does_not_hold_the_case_lock` | the same, with the `RLock` | the same check on the second turn of an existing case: no open transaction, and another thread locks **that case** and commits | the same property, now across processes |
 | `test_support_desk.py::test_transitions_survive_a_restart`, `test_traces_survive_a_restart` | SQLite reopen | reopened pool | Postgres only |
 | `test_support_desk.py::test_usage_without_prices_is_counted_in_tokens_only_and_old_traces_have_none` | rewrote the trace JSON with `sqlite3` | rewrites the `jsonb` trace with `psycopg` | the trace column is `jsonb` |
+| `test_reply_agent.py::test_agent_review_request_moves_the_case_to_review` | one review note, the agent's | the `human_request` workflow's hand-off note, then the agent's | P1 review finding 3: a workflow hand-off reaches the staff queue with its reason |
 
 The two lock-test ports were checked against a broken store: with phase 2 of a chat turn
 wrapped in `cases.write()`, both fail (`[1, True] != [0, True]`).
@@ -67,3 +68,17 @@ JSON line, trace IDs over HTTP and per payment attempt, spans, settings),
 `test_simulators.py` (llm-sim, payment-sim, order-sim, the worker), two in
 `test_case_store.py` (a database without a schema is refused; only `postgresql://` URLs), and
 the two self-approval tests.
+
+## Changed in P1
+
+P1 adds migration `0002` (the reason workflows). No v1 test changed its behaviour:
+
+- `test_case_store.py::test_migrating_again_applies_nothing` now expects the schema version to
+  be the highest migration file's number (2), not 1.
+- `test_migrations.py` reads the current version from the migration files
+  (`supported_version()`) instead of assuming the baseline is the newest, so the P0 expand and
+  rollback tests keep testing "one ahead" as migrations are added.
+- `test_store.py`: the list of case tables includes the P1 tables, and the static check that
+  every case write holds `write(case_key)` accepts `require_case_lock(case_id)` as well.
+- The chat turn's idempotency fingerprint includes the new optional `reason` only when it is
+  set, so receipts stored before P1 still replay.

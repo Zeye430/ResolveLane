@@ -186,13 +186,24 @@ def reply(cases: CaseStore, agent_id: str, case_id: str, text: str, key: str | N
     return _act(cases, agent_id, case_id, "reply", {"text": text}, key, change)
 
 
-def resolve(cases: CaseStore, agent_id: str, case_id: str, note: str, key: str | None = None) -> DeskResult:
-    """Close the case. The note is internal; a later customer message reopens the case."""
+def resolve(cases: CaseStore, agent_id: str, case_id: str, note: str, key: str | None = None,
+            close_workflows=None) -> DeskResult:
+    """Close the case. The note is internal; a later customer message reopens the case.
+    ``close_workflows(case_id, agent_id)`` (the orchestrator's close_case) runs in the same unit of
+    work: it refuses while a workflow waits on a command, an effect or an approval, and otherwise
+    closes the case's live workflows."""
     def change(case: Case, now) -> DeskResult:
         if case.status is CaseStatus.RESOLVED:
             raise CaseResolved
         if open_refund(case.refunds) is not None:
             raise RefundConflict("Approve or reject the refund proposal before resolving the case")
+        if close_workflows is not None:
+            from resolvelane.orchestrator.engine import CaseHasOpenCommand
+            try:
+                close_workflows(case.case_id, agent_id)
+            except CaseHasOpenCommand as error:
+                raise RefundConflict(f"This case is waiting on {', '.join(error.blockers)}; it can close once "
+                                     "that finishes") from None
         case.move_to(CaseStatus.RESOLVED, now, "support_agent", agent_id, note)
         logger.info("case_status case=%s status=resolved agent=%s", case.case_id, agent_id)
         return _counts(case)
@@ -201,6 +212,26 @@ def resolve(cases: CaseStore, agent_id: str, case_id: str, note: str, key: str |
 
 
 # --- refunds ----------------------------------------------------------------------------
+
+def workflow_remedy(cases: CaseStore, order_id: str | None) -> str | None:
+    """A workflow remedy of the order that is pending or issued, described for a person; None if
+    there is none. v1's refund path refuses to pay the order a second time (recheck decision 1;
+    P2's ledger covers both paths)."""
+    from resolvelane.store.workflows import WorkflowStore
+
+    remedies = WorkflowStore(cases).remedies_for_order(order_id) if order_id else []
+    if not remedies:
+        return None
+    remedy = remedies[0]
+    return (f"a {remedy['rung'].replace('_', ' ')} of {money(int(remedy['amount_minor']), remedy['currency'])} "
+            f"from the {remedy['key'].reason} workflow")
+
+
+def _refuse_second_compensation(cases: CaseStore, order_id: str | None) -> None:
+    existing = workflow_remedy(cases, order_id)
+    if existing is not None:
+        raise RefundConflict(f"This order already has {existing}; a refund would compensate it twice")
+
 
 def _proposal_payload(proposal: RefundProposal) -> dict:
     return {"items": [list(item) for item in proposal.items], "include_delivery_fee": proposal.include_delivery_fee,
@@ -230,6 +261,7 @@ def propose_refund(cases: CaseStore, orders: OrderSource, agent_id: str, case_id
             raise CaseResolved
         if open_refund(case.refunds) is not None:
             raise RefundConflict("This case already has a refund proposal; revise it instead")
+        _refuse_second_compensation(cases, case.order_id)
         order, version = _priced(cases, case, orders, proposal, 1, agent_id, now)
         refund = new_refund(case.case_id, order, version, now)
         case.refunds.append(refund)
@@ -288,6 +320,7 @@ def approve_refund(cases: CaseStore, orders: OrderSource, agent_id: str, refund_
             raise SelfApproval
         # Refunds of one order are approved one at a time, in every process, so the caps hold.
         cases.lock(order_key(refund.order_id))
+        _refuse_second_compensation(cases, refund.order_id)
         # Another refund of the order may have been approved since this version was written.
         again = RefundProposal(tuple((line.item_id, line.quantity) for line in approved.lines),
                                approved.delivery_fee_minor > 0, approved.reason)

@@ -1,11 +1,12 @@
 #!/bin/sh
-# Run N containers of each stateless service we scale: the API and the worker.
+# Run N containers of each service we scale: the API, the worker and the order-event consumer.
 #
-#   scripts/scale.sh 2      # two API and two worker containers (the kill tests of DESIGN §10)
+#   scripts/scale.sh 2      # two of each (the kill tests of DESIGN §10)
 #   scripts/scale.sh 1      # back to one of each
 #
 # nginx (web) re-resolves the `api` name through Docker's DNS, and Prometheus finds every API
-# container the same way, so nothing else changes. The consumer joins this list in P1.
+# container the same way, so nothing else changes. Consumers share the order-events partitions
+# through their consumer group.
 set -eu
 count="${1:-}"
 case "$count" in
@@ -13,8 +14,8 @@ case "$count" in
 esac
 cd "$(dirname "$0")/.."
 docker compose up --detach --wait --wait-timeout 300 --no-recreate \
-    --scale api="$count" --scale worker="$count"
-for service in api worker; do
+    --scale api="$count" --scale worker="$count" --scale consumer="$count"
+for service in api worker consumer; do
     running=$(docker compose ps --status running --quiet "$service" | wc -l | tr -d ' ')
     healthy=$(docker compose ps "$service" --format '{{.Health}}' | grep -c '^healthy$' || true)
     echo "$service: $running running, $healthy healthy"

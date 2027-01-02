@@ -110,3 +110,55 @@ def open_transactions():
                 "SELECT count(*) FROM pg_stat_activity WHERE application_name = %s "
                 "AND state LIKE 'idle in transaction%%'", (store.database.application_name,)).fetchone()[0]
     return count
+
+
+# Kafka for the consumer tests: CI's service container (RESOLVELANE_KAFKA_BOOTSTRAP_SERVERS) or the
+# compose broker's host listener. Each test gets topics of its own.
+TEST_KAFKA = (os.environ.get("RESOLVELANE_TEST_KAFKA_BOOTSTRAP_SERVERS")
+              or os.environ.get("RESOLVELANE_KAFKA_BOOTSTRAP_SERVERS") or "127.0.0.1:9094")
+
+
+@pytest.fixture(scope="session")
+def kafka_bootstrap():
+    from confluent_kafka.admin import AdminClient
+    admin = AdminClient({"bootstrap.servers": TEST_KAFKA, "broker.address.family": "v4"})
+    try:
+        admin.list_topics(timeout=10)
+    except Exception as error:
+        pytest.fail(f"Kafka for tests is not reachable at {TEST_KAFKA} ({error}). Start it with "
+                    "`docker compose up -d kafka`, or set RESOLVELANE_TEST_KAFKA_BOOTSTRAP_SERVERS.")
+    # A fresh broker creates its offsets topic on first use and answers "coordinator load in
+    # progress" meanwhile; wait for the group coordinator once, before any test relies on it.
+    import time as _time
+    from confluent_kafka import Consumer, KafkaException, TopicPartition
+    warm = Consumer({"bootstrap.servers": TEST_KAFKA, "broker.address.family": "v4", "group.id": "pytest-warmup"})
+    deadline = _time.monotonic() + 60
+    while True:
+        try:
+            warm.committed([TopicPartition("__pytest_warmup", 0)], timeout=5)
+            break
+        except KafkaException:
+            if _time.monotonic() > deadline:
+                raise
+            _time.sleep(1)
+    warm.close()
+    return TEST_KAFKA
+
+
+@pytest.fixture
+def kafka_topics(kafka_bootstrap):
+    """A fresh order-events topic and its DLQ, one partition each, deleted afterwards."""
+    import uuid as _uuid
+    from confluent_kafka.admin import AdminClient, NewTopic
+    admin = AdminClient({"bootstrap.servers": kafka_bootstrap, "broker.address.family": "v4"})
+    name = f"order-events-test-{_uuid.uuid4().hex[:10]}"
+    topics = (name, f"{name}.dlq")
+    for future in admin.create_topics([NewTopic(topic, num_partitions=1, replication_factor=1)
+                                       for topic in topics]).values():
+        future.result(15)
+    yield topics
+    for future in admin.delete_topics(list(topics)).values():
+        try:
+            future.result(15)
+        except Exception:
+            pass

@@ -10,7 +10,7 @@ The durable provider contract (``not_after``, ``find_operation``, restart dedup)
 from __future__ import annotations
 
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
 from resolvelane.simulator.payment_provider import (ProviderKeyMismatch, ProviderRefund, ProviderTimeout,
@@ -22,6 +22,20 @@ class RefundRequest(BaseModel):
     amount_minor: int
     currency: str
     reference: str
+
+
+class WalletGrant(BaseModel):
+    customer: str
+    amount_minor: int
+    currency: str
+    reason_code: str = ""
+
+
+class PaymentEffect(BaseModel):
+    operation: str  # refund or void
+    order_id: str
+    amount_minor: int
+    currency: str
 
 
 class RefundView(BaseModel):
@@ -60,6 +74,32 @@ def create_service() -> FastAPI:
         if refund is None:
             raise HTTPException(404, "no refund with this key")
         return RefundView(**vars(refund))
+
+    # --- P1 STUBS of P2's contracts: the wallet's grants and the provider's refunds and voids. P2
+    # replaces them with the durable provider contract (not_after, find_operation, restart dedup).
+    wallet: dict[str, dict] = {}
+    payment_effects: dict[str, dict] = {}
+
+    @service.post("/wallet/grants")
+    def grant(body: WalletGrant, idempotency_key: str = Header(alias="Idempotency-Key")) -> dict:
+        stored = wallet.setdefault(idempotency_key, {**body.model_dump(), "key": idempotency_key, "status": "granted"})
+        if {key: stored[key] for key in ("customer", "amount_minor", "currency")} != \
+                {key: getattr(body, key) for key in ("customer", "amount_minor", "currency")}:
+            raise HTTPException(409, "idempotency key used for a different grant")
+        return stored
+
+    @service.get("/wallet/grants")
+    def grants() -> list[dict]:
+        return list(wallet.values())
+
+    @service.post("/stub/payment-effects")
+    def payment_effect(body: PaymentEffect, idempotency_key: str = Header(alias="Idempotency-Key")) -> dict:
+        return payment_effects.setdefault(idempotency_key, {**body.model_dump(), "key": idempotency_key,
+                                                            "status": "succeeded"})
+
+    @service.get("/stub/payment-effects")
+    def list_payment_effects() -> list[dict]:
+        return list(payment_effects.values())
 
     return service
 
