@@ -10,6 +10,10 @@ backoff and is reported ``stuck``, because a dead one would leave its workflow w
 Other jobs, and a cancel poll (the workflow's timer sends the next one), are ``dead`` after 5.
 A cancel whose answer is lost (a timeout, a 5xx) is treated as pending and polled by its command
 ID; a poll that finds no such command sends the cancel again under the same idempotency key.
+
+A person hears about a workflow job that cannot finish: its case goes to the staff queue once,
+when the job becomes ``stuck``, and at once, with the job ``dead``, when the failure is one that
+retrying cannot fix (a 4xx answer, a remedy of nothing).
 """
 
 from __future__ import annotations
@@ -26,8 +30,10 @@ from resolvelane import metrics
 from resolvelane.domain.workflow import Event, Job, WorkflowKey, event_id_for
 from resolvelane.orchestrator.engine import Orchestrator
 from resolvelane.orchestrator.ports import RemedyRequest
+from resolvelane.orchestrator.rules import RemedyInvalid
 from resolvelane.orchestrator.stub_effects import EffectService
 from resolvelane.store.cases import case_key
+from resolvelane.store.jobs import MAX_ATTEMPTS
 
 logger = logging.getLogger("resolvelane.worker.jobs")
 
@@ -40,6 +46,15 @@ WORKFLOW_JOBS = frozenset({"workflow_event", "workflow_timer", "remedy_effect", 
 def _gives_up(job: Job) -> bool:
     """Whether a job may be left dead after MAX_ATTEMPTS."""
     return job.kind not in WORKFLOW_JOBS or job.payload.get("operation") == "poll_cancel"
+
+
+def _permanent(error: Exception) -> bool:
+    """A failure that retrying cannot fix: the other service refused the request (4xx, but not a
+    timeout or a rate limit), or the rules reached a remedy of nothing."""
+    if isinstance(error, RemedyInvalid):
+        return True
+    return isinstance(error, httpx.HTTPStatusError) and 400 <= error.response.status_code < 500 \
+        and error.response.status_code not in (408, 429)
 
 
 def _answer_lost(error: Exception) -> bool:
@@ -96,12 +111,32 @@ class JobRunner:
                 handlers[job.kind](job)
                 metrics.JOBS.labels(job.kind, "done").inc()
             except Exception as error:
-                state = self.jobs.fail(job, f"{type(error).__name__}: {error}", self.cases.clock(),
-                                       give_up=_gives_up(job))
+                text = f"{type(error).__name__}: {error}"
+                permanent = job.kind in WORKFLOW_JOBS and _permanent(error)
+                state = self.jobs.fail(job, text, self.cases.clock(), give_up=_gives_up(job), permanent=permanent)
                 metrics.JOBS.labels(job.kind, state).inc()
                 logger.warning("job_failed kind=%s job=%s attempts=%d state=%s error=%s", job.kind, job.job_id,
                                job.attempts, state, type(error).__name__, exc_info=state in ("dead", "stuck"))
+                if permanent:
+                    self._hand_over(job, f"{job.kind} cannot finish ({text[:200]}); a person must take it over")
+                elif state == "stuck" and job.attempts == MAX_ATTEMPTS:
+                    self._hand_over(job, f"{job.kind} keeps failing ({text[:200]}); it is retried, but a "
+                                         "person should look")
         return ran
+
+    def _hand_over(self, job: Job, note: str) -> None:
+        """Put the job's case in front of a person (the P1 hand-off: owner and staff queue)."""
+        payload = job.payload
+        if not payload.get("case_id"):
+            return
+        key = WorkflowKey(payload["case_id"], payload.get("reason") or "screening", int(payload.get("instance") or 0))
+        machine = self.orchestrator.machines.get(key.reason)
+        try:
+            with self.cases.write(case_key(key.case_id)):
+                self.orchestrator.ports.handoffs.hand_off(key, machine.priority if machine else "GENERAL", note)
+            metrics.JOBS.labels(job.kind, "handed_over").inc()
+        except Exception:
+            logger.exception("job_hand_over_failed kind=%s job=%s", job.kind, job.job_id)
 
     def run_until_idle(self, rounds: int = 50) -> int:
         total = 0

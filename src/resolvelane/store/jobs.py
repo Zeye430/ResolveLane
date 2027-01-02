@@ -67,11 +67,12 @@ class JobStore:
                              (self.cases.clock(), job.job_id, job.lease_token)).fetchone()
         return row is not None
 
-    def fail(self, job: Job, error: str, now: datetime, *, give_up: bool = True) -> str:
+    def fail(self, job: Job, error: str, now: datetime, *, give_up: bool = True, permanent: bool = False) -> str:
         """Back off, or give up after MAX_ATTEMPTS. Returns ``ready``, ``dead``, or ``stuck`` (past
-        MAX_ATTEMPTS but kept ``ready`` because ``give_up`` is false)."""
+        MAX_ATTEMPTS but kept ``ready`` because ``give_up`` is false). A ``permanent`` failure,
+        one that retrying cannot fix, is ``dead`` at once."""
         spent = job.attempts >= MAX_ATTEMPTS
-        dead = spent and give_up
+        dead = (spent and give_up) or permanent
         delay = BACKOFF_S[min(job.attempts, len(BACKOFF_S)) - 1]
         with self.cases.database.connection() as connection, connection.transaction():
             connection.execute(
