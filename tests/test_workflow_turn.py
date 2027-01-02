@@ -495,3 +495,11 @@ def test_a_remedy_of_nothing_answers_409_not_500(store, monkeypatch):
     assert workflow["state"] == "identify_order"
     api("POST", "/api/v1/chat", json={"message": "cancel demo-order-2207", "case_id": turn["case_id"]},
         expect=409)
+
+
+def test_an_empty_missing_items_form_over_http_is_409(store, monkeypatch):
+    fixture_order(store)
+    api = Api(store, monkeypatch)
+    turn = api("POST", "/api/v1/chat", json={"message": "my burger wasn't in the bag", "reason": "missing_items"})
+    form = f"/api/v1/cases/{turn['case_id']}/workflows/missing_items/1/form"
+    api("POST", form, json={"form_id": str(uuid.uuid4()), "items": []}, expect=409)

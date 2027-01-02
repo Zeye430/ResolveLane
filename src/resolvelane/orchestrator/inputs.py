@@ -29,6 +29,10 @@ ACTIONS = {
 }
 
 
+# Claims about items: their form must name at least one (late, never_arrived and courier forms need none).
+ITEM_CLAIMS = frozenset({"missing_items", "wrong_items", "quality_damage"})
+
+
 class InputRefused(Exception):
     """The input does not match the records; nothing was applied."""
 
@@ -73,6 +77,8 @@ def submit_form(orchestrator: Orchestrator, customer_id: str, key: WorkflowKey, 
         order = orchestrator.workflows.order_status(workflow.order_id)
         if order is None or order.customer_id != customer_id:
             raise NotFound("no such order")
+        if key.reason in ITEM_CLAIMS and not items:
+            raise InputRefused("pick at least one item")
         ordered = {item["item_id"]: int(item["quantity"]) for item in order.snapshot.get("items", ())}
         seen: dict[str, int] = {}
         for item_id, qty in items:

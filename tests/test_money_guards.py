@@ -224,3 +224,15 @@ def test_a_reused_form_id_cannot_bring_in_another_claims_form(store, clock):
         inputs.submit_form(orch, CUSTOMER, old.key, form_id, [("fries", 1)])   # same claim, other items
     assert orch.workflows.workflow(new.key).state == "collect_items"
     assert len(remedies.requests) == 1
+
+
+@pytest.mark.parametrize("reason", ["missing_items", "wrong_items", "quality_damage"])
+def test_an_item_claim_without_items_is_refused(store, reason):
+    """Recheck D: these claims are about items; an empty form is refused, not queued at 0."""
+    project(store, snapshot(packing_exceptions=[("burger", 1)]))
+    orch = orchestrator(store)
+    workflow = open_workflow(orch, new_case(store), reason)
+    inputs.select_order(orch, CUSTOMER, workflow.key, "demo-order-2204", action_id="pick")
+    with pytest.raises(inputs.InputRefused, match="at least one item"):
+        inputs.submit_form(orch, CUSTOMER, workflow.key, uuid.uuid4(), [])
+    assert orch.workflows.workflow(workflow.key).state == "collect_items"
