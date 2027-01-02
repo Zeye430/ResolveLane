@@ -27,7 +27,7 @@ from typing import Literal
 
 import logging
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 from resolvelane.domain.workflow import event_id_for
 from resolvelane.store import CaseStore
@@ -116,8 +116,10 @@ def parse_snapshot(raw: bytes | str | dict) -> OrderSnapshot:
     try:
         data = json.loads(raw) if isinstance(raw, (bytes, str)) else raw
         return OrderSnapshot.model_validate(data)
-    except (ValueError, ValidationError, TypeError) as error:
-        raise MalformedEvent(str(error)[:300]) from None
+    except Exception as error:
+        # Any failure to read the bytes as a snapshot is the event's fault, not ours: ValueError and
+        # ValidationError, but also RecursionError from deeply nested JSON. It goes to the DLQ.
+        raise MalformedEvent(f"{type(error).__name__}: {str(error)[:300]}") from None
 
 
 def crossings(before: str | None, after: str, cancelled_by: str | None = None) -> list[str]:

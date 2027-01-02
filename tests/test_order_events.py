@@ -402,3 +402,21 @@ def test_the_offset_is_committed_only_after_the_projection_commits(store, kafka_
     assert drain(consumer, 2) == ["projected", "projected"]
     assert seen == [(0, 1), (1, 2)]
     consumer.close()
+
+
+# --- recheck E: a parse failure of any kind is a malformed event ----------------------------------
+
+DEEP = b"[" * 200_000 + b"]" * 200_000          # json.loads raises RecursionError, not ValueError
+
+
+def test_deeply_nested_json_is_malformed():
+    with pytest.raises(order_events.MalformedEvent):
+        parse_snapshot(DEEP)
+
+
+def test_deeply_nested_json_is_dead_lettered_and_the_partition_goes_on(store, kafka_bootstrap, kafka_topics):
+    produce(kafka_bootstrap, kafka_topics[0], DEEP, snapshot(seq=1, stage="placed"))
+    consumer = consumer_for(store, kafka_bootstrap, kafka_topics)
+    assert drain(consumer, 2) == ["dead_lettered", "projected"]
+    assert committed(consumer, kafka_topics[0]) == 2
+    consumer.close()
